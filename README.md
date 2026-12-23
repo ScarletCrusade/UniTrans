@@ -1,57 +1,84 @@
-# UniTrans Studio — Unity Translator & Deep Managed Stat/Save Editor
+# UniTrans Studio
 
-**UniTrans Studio** là công cụ all-in-one (kiểu MTool chuyên sâu riêng cho **Unity Mono & Unity IL2CPP**) giúp:
-1. **Dịch toàn bộ game Unity theo thời gian thực** (hộp thoại, menu, cài đặt, nút bấm, UI tĩnh từ prefab/scene) với bộ vá **Font tiếng Việt động** (không lỗi ô vuông `□□□`) và tự co chữ vừa khung UI.
-2. **Quét & chỉnh sửa chỉ số thực trong bộ nhớ C# Managed** (`money`, `gold`, `point`, `stats`, `affection`, `lust`, `flag`, `CG unlock`...) khắc phục hoàn toàn các điểm yếu của Cheat Engine để **game ăn giá trị ngay lập tức và lưu thẳng vào file Save**.
+**All-in-one Real-Time Translator & Stat/Save Editor for Unity Games (Mono & IL2CPP).**
 
----
-
-## Tính năng nổi bật
-
-### 1. Hỗ trợ cả Unity Mono & Unity IL2CPP (x64 / x86)
-- Kéo thả file `Game.exe` vào app: tự động phân tích header PE (`x64`/`x86`), phát hiện **Unity Mono** vs **Unity IL2CPP**, phiên bản Unity, `CompanyName/ProductName`, thư mục Save và cảnh báo nếu game đã có sẵn `XUnity.AutoTranslator`.
-- Tự động tải/quản lý **BepInEx 5 (Mono)** và **BepInEx 6 (IL2CPP)** + triển khai `UniTrans.Mono.dll` / `UniTrans.IL2CPP.dll` không phá hỏng file gốc của game. Có nút **Gỡ Hook sạch (Clean Unhook)**.
-
-### 2. Dịch toàn bộ văn bản & UI + 9 Bộ Máy Dịch
-- Hook trực tiếp vào `TMPro.TMP_Text` (`TextMeshPro` / `TextMeshProUGUI`), `UnityEngine.UI.Text` (gồm cả Utage `UguiNovelText`), `UnityEngine.TextMesh`, `UIElements.TextElement`, kèm bộ quét định kỳ UI tĩnh và bộ chống spam chữ chạy từng ký tự (Typewriter Debouncer) + tự giãn `maxVisibleCharacters`.
-- **9 nguồn dịch tích hợp:**
-  - **Miễn phí không cần API key:** Google Translate Free, Bing/Edge Translate Free.
-  - **AI Cloud API:** Google Gemini, OpenAI / OpenRouter / DeepSeek, Anthropic Claude (kèm prompt chuyên VN/R18 tiếng Việt tự nhiên).
-  - **AI Offline cục bộ (Không kiểm duyệt R18):** Ollama, LM Studio, SakuraLLM.
-  - **DeepL API (Free & Pro)** + **Xuất/Nhập chuẩn MTool `ManualTransFile.json` & XUnity `.txt`**.
-- **Từ điển Glossary** theo từng game (tên nhân vật, xưng hô, thuật ngữ R18) và sửa bản dịch trực tiếp đẩy ngay lên màn hình game đang chạy.
-- **Phím tắt ngay trong game:** `F8` (mở Quick HUD nổi) • `Alt+T` (bật/tắt dịch) • `Alt+R` (quét lại toàn bộ UI màn hiện tại).
-
-### 3. Quét & Sửa Chỉ Số Vượt Trội Cheat Engine (Lưu được vào Save)
-- **Tìm nhanh theo tên biến & Preset R18/RPG:** Quét trực tiếp metadata C# trên `Static Singletons`, `DontDestroyOnLoad`, `MonoBehaviour`, `ScriptableObject`, `List/Array`, `Dictionary<K,V>` với preset 1 bấm (`Tiền/Gold`, `Hảo cảm/Lust/R18`, `HP/MP/Point`, `Flag/CG`, `Vật phẩm`).
-- **Quét biến động (First Scan / Next Scan) trên Managed Heap:** Không bị Garbage Collector dời địa chỉ như Cheat Engine!
-- **Tự động giải mã chống cheat:** Tự động đọc và mã hóa lại `ObscuredInt` / `ObscuredFloat` (Anti-Cheat Toolkit / ACTk), ghi qua `UniRx.ReactiveProperty<T>.Value`, ghi ngược `struct` lồng nhau và ưu tiên gọi **Property Setter** để đồng bộ UI & Save.
-- **Phân loại tự động:** Gắn nhãn **`SAVEABLE DATA`** vs **`UI ONLY`** để tránh sửa nhầm bản sao hiển thị.
-- **Khóa giá trị (Freeze 🔒)** + **Gọi Hàm Trực Tiếp (`Method Invoker ⚡`)** (VD: `AddMoney`, `UnlockAllCG`, `SaveGame`).
-- **Sửa File Save & PlayerPrefs:** Tự quét `Application.persistentDataPath` (JSON, GZip-JSON / Easy Save 3, XML) kèm **tự động sao lưu (Auto-Backup)** trước mỗi lần ghi, và chỉnh trực tiếp Windows Registry `PlayerPrefs`.
+[English](#-english) | [Tiếng Việt](#-tiếng-việt)
 
 ---
 
-## Cách chạy & biên dịch
+## 🇬🇧 English
 
+### What is UniTrans Studio?
+**UniTrans Studio** is a desktop tool (similar to MTool, built specifically for **Unity**) that lets you:
+- **Translate the entire game in real time:** dialogue, menus, settings, buttons, and UI — with automatic font fallback (no `□□□` missing characters) and auto-fit text sizing.
+- **Edit in-game stats that Cheat Engine struggles with:** money, gold, points, HP/MP, affection, lust, flags, and CG unlocks — directly inside Unity's live game data so changes **apply immediately and persist in save files**.
+
+### Key Features
+- **Drag & Drop Launch:** Drop any Unity `Game.exe` into the app. Automatically detects **Mono** vs **IL2CPP** (`x64`/`x86`) and sets up BepInEx cleanly without breaking original game files (includes 1-click **Clean Unhook**).
+- **9 Translation Engines:**
+  - **Free (No API Key):** Google Translate, Bing/Edge Translate
+  - **Cloud AI:** Gemini, OpenAI / OpenRouter / DeepSeek, Claude
+  - **Local Offline AI (Uncensored):** Ollama, LM Studio, SakuraLLM
+  - **DeepL API** + Glossary manager + **MTool `ManualTransFile.json`** & XUnity import/export
+- **Smart Stat & Save Editor:**
+  - Instant search by variable name or 1-click presets (*Money*, *Stats*, *Affection/Lust*, *Flags/CG*, *Items*)
+  - Value-change scanner (*First Scan / Next Scan*) immune to memory shifts and encrypted values (`ObscuredInt` / `ReactiveProperty`)
+  - Value Lock (**Freeze**), direct **Save File Editor** (JSON / Easy Save 3 / XML with auto-backup), and **PlayerPrefs** editor
+- **In-Game Shortcuts:** `F8` Quick HUD • `Alt + T` Toggle translation • `Alt + R` Rescan screen UI
+
+### Quick Start (No Setup Needed)
+1. Download **`UniTrans-Studio-Portable.exe`** from [**Releases**](https://github.com/ScarletCrusade/UniTrans/releases).
+2. Place it in a dedicated folder (e.g. `D:\UniTrans\`) and double-click to run *(if Windows SmartScreen appears, click **More info → Run anyway**)*.
+3. Drag & drop your Unity `Game.exe` into the app, pick your translation engine, and click **Install & Launch**.
+
+### Build from Source (For Developers)
+Requires **Node.js 20+** and **.NET 8+ SDK**:
 ```powershell
-# 1. Cài dependencies (nếu chưa cài)
 npm --prefix apps/desktop install
-
-# 2. Biên dịch C# Unity Plugins (UniTrans.Mono.dll & UniTrans.IL2CPP.dll)
 npm run build:plugins
-
-# 3. Biên dịch Desktop App
 npm run build:desktop
-
-# 4. Chạy Desktop App (chế độ dev hoặc production)
-npm run dev
-# hoặc
-npm run start
-
-# 5. Đóng gói file .exe độc lập cho Windows (ra thư mục release/)
-npm run dist:exe
-
-# 6. Chạy toàn bộ unit & integration tests (C# xUnit + TypeScript Vitest)
-npm run test
+npm run start          # Run desktop app
+npm run dist:exe       # Package standalone Windows .exe into release/
 ```
+
+---
+
+## 🇻🇳 Tiếng Việt
+
+### UniTrans Studio là gì?
+**UniTrans Studio** là công cụ all-in-one (kiểu MTool, thiết kế riêng cho **game Unity**) giúp bạn:
+- **Dịch toàn bộ game theo thời gian thực:** hộp thoại, menu, cài đặt, nút bấm và giao diện — tự động vá font tiếng Việt (không bị lỗi ô vuông `□□□`) và tự co chữ cho vừa khung.
+- **Quét & chỉnh chỉ số nơi Cheat Engine hay bó tay:** tiền, điểm, HP/MP, hảo cảm, lust, flag, mở khóa CG... — tác động trực tiếp vào dữ liệu gốc của Unity nên **game ăn ngay lập tức và lưu giữ được trong file Save**.
+
+### Tính năng chính
+- **Kéo thả là chạy:** Kéo thả file `Game.exe` của game Unity vào app, tự nhận diện **Mono** / **IL2CPP** (`x64`/`x86`) và cài plugin sạch không hỏng file gốc (có nút **Gỡ Hook** 1 bấm).
+- **9 nguồn dịch linh hoạt:**
+  - **Miễn phí không cần key:** Google Translate, Bing/Edge Translate
+  - **AI Cloud API:** Gemini, OpenAI / OpenRouter / DeepSeek, Claude
+  - **AI chạy cục bộ offline (không kiểm duyệt):** Ollama, LM Studio, SakuraLLM
+  - **DeepL API** + Từ điển **Glossary** + Xuất/nhập file dịch chuẩn **MTool `ManualTransFile.json`** & XUnity
+- **Chỉnh chỉ số & File Save thông minh:**
+  - Tìm nhanh theo tên biến hoặc nút gợi ý sẵn (*Tiền*, *Chỉ số*, *Hảo cảm/Lust*, *Flag/CG*, *Vật phẩm*)
+  - Quét đổi giá trị (*First / Next Scan*) hỗ trợ cả chỉ số mã hóa (`ObscuredInt` / `ReactiveProperty`) và tự phân biệt dữ liệu lưu được (`SAVEABLE DATA`) với hiển thị UI
+  - Khóa giá trị (**Freeze**), sửa trực tiếp **File Save** (tự động sao lưu trước khi sửa) và **PlayerPrefs**
+- **Phím tắt trong game:** `F8` mở bảng điều khiển nổi • `Alt + T` bật/tắt dịch • `Alt + R` quét lại UI màn hình
+
+### Cách dùng nhanh (Không cần cài môi trường)
+1. Tải file **`UniTrans-Studio-Portable.exe`** ở mục [**Releases**](https://github.com/ScarletCrusade/UniTrans/releases).
+2. Bỏ vào một thư mục riêng (ví dụ `D:\UniTrans\`) rồi mở trực tiếp *(nếu Windows SmartScreen cảnh báo ở lần đầu, chọn **More info → Run anyway**)*.
+3. Kéo thả file `Game.exe` của game Unity vào app, chọn bộ máy dịch (mặc định dùng ngay Google miễn phí) và bấm **Cài Plugin & Chạy**.
+
+### Tự build từ mã nguồn (Cho lập trình viên)
+Cần **Node.js 20+** và **.NET 8+ SDK**:
+```powershell
+npm --prefix apps/desktop install
+npm run build:plugins
+npm run build:desktop
+npm run start          # Chạy app
+npm run dist:exe       # Đóng gói file .exe độc lập vào thư mục release/
+```
+
+---
+
+## License
+Released under the [MIT License](LICENSE).
