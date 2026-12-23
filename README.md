@@ -48,7 +48,7 @@ npm run dist:exe       # Package standalone Windows .exe into release/
 ### UniTrans Studio là gì?
 **UniTrans Studio** là công cụ all-in-one (kiểu MTool, thiết kế riêng cho **game Unity**) giúp bạn:
 - **Dịch toàn bộ game theo thời gian thực:** hộp thoại, menu, cài đặt, nút bấm và giao diện — tự động vá font tiếng Việt (không bị lỗi ô vuông `□□□`) và tự co chữ cho vừa khung.
-- **Quét & chỉnh chỉ số nơi Cheat Engine hay bó tay:** tiền, điểm, HP/MP, hảo cảm, lust, flag, mở khóa CG... — tác động trực tiếp vào dữ liệu gốc của Unity nên **game ăn ngay lập tức và lưu giữ được trong file Save**.
+- **Quét & chỉnh chỉ số nơi Cheat Engine hay bó tay:** tiền, chỉ số, HP/MP, mở khóa CG... — tác động trực tiếp vào dữ liệu gốc của Unity nên **game ăn ngay lập tức và lưu giữ được trong file Save**.
 
 ### Tính năng chính
 - **Kéo thả là chạy:** Kéo thả file `Game.exe` của game Unity vào app, tự nhận diện **Mono** / **IL2CPP** (`x64`/`x86`) và cài plugin sạch không hỏng file gốc (có nút **Gỡ Hook** 1 bấm).
