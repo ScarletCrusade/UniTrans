@@ -11,7 +11,7 @@
 ### What is UniTrans Studio?
 **UniTrans Studio** is a desktop tool (similar to MTool, built specifically for **Unity**) that lets you:
 - **Translate the entire game in real time:** dialogue, menus, settings, buttons, and UI — with automatic font fallback (no `□□□` missing characters) and auto-fit text sizing.
-- **Edit in-game stats that Cheat Engine struggles with:** money, gold, points, HP/MP, affection, lust, flags, and CG unlocks — directly inside Unity's live game data so changes **apply immediately and persist in save files**.
+- **Edit in-game stats that Cheat Engine struggles with:** money, gold, points, HP/MP, flags,... and CG unlocks — directly inside Unity's live game data so changes **apply immediately and persist in save files**.
 
 ### Key Features
 - **Drag & Drop Launch:** Drop any Unity `Game.exe` into the app. Automatically detects **Mono** vs **IL2CPP** (`x64`/`x86`) and sets up BepInEx cleanly without breaking original game files (includes 1-click **Clean Unhook**).
