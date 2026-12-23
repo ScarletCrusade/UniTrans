@@ -1,6 +1,6 @@
 # UniTrans Studio
 
-**All-in-one Real-Time Translator & Stat/Save Editor for Unity Games (Mono & IL2CPP).**
+**All-in-one Real-Time Translator & Stats/Save Editor for Unity Games (Mono & IL2CPP).**
 
 [English](#-english) | [Tiếng Việt](#-tiếng-việt)
 
