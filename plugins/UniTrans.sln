@@ -1,0 +1,36 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UniTrans.Core", "UniTrans.Core\UniTrans.Core.csproj", "{B7E2F3A1-1C44-4A72-9D11-111111111111}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UniTrans.Mono", "UniTrans.Mono\UniTrans.Mono.csproj", "{B7E2F3A1-1C44-4A72-9D11-222222222222}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UniTrans.IL2CPP", "UniTrans.IL2CPP\UniTrans.IL2CPP.csproj", "{B7E2F3A1-1C44-4A72-9D11-333333333333}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UniTrans.Tests", "UniTrans.Tests\UniTrans.Tests.csproj", "{B7E2F3A1-1C44-4A72-9D11-444444444444}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B7E2F3A1-1C44-4A72-9D11-111111111111}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-111111111111}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-111111111111}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-111111111111}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-222222222222}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-222222222222}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-222222222222}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-222222222222}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-333333333333}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-333333333333}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-333333333333}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-333333333333}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-444444444444}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-444444444444}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-444444444444}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B7E2F3A1-1C44-4A72-9D11-444444444444}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

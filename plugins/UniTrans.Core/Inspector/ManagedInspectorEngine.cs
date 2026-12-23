@@ -1,0 +1,1343 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+
+namespace UniTrans.Core.Inspector
+{
+    public sealed class RootObjectDescriptor
+    {
+        public string Name { get; set; }
+        public string RootKind { get; set; } // "Static", "DontDestroyOnLoad", "Scene", "ScriptableObject"
+        public string SceneName { get; set; }
+        public Type StaticType { get; set; }
+        public object Instance { get; set; }
+    }
+
+    /// <summary>
+    /// Abstraction layer allowing ManagedInspectorEngine to run identically on
+    /// Unity Mono, Unity IL2CPP (Il2CppInterop proxies), and standard .NET test harnesses.
+    /// </summary>
+    public interface IRuntimeBridge
+    {
+        IEnumerable<RootObjectDescriptor> EnumerateRoots(bool includeUi);
+        bool IsAlive(object obj);
+        bool IsUnityEngineType(Type type);
+        bool IsSpecialUnityObject(object obj);
+        void NotifyValueChanged(object rootInstance);
+    }
+
+    public enum AccessStepKind
+    {
+        Field,
+        Property,
+        ListIndex,
+        DictKey,
+        ObscuredUnwrap,
+        ReactiveValue
+    }
+
+    public sealed class AccessStep
+    {
+        public AccessStepKind Kind;
+        public FieldInfo Field;
+        public PropertyInfo Property;
+        public int ListIndex;
+        public object DictKey;
+        public string DisplayName;
+    }
+
+    public sealed class TrackedEntry
+    {
+        public string Id;
+        public string Path;
+        public string RootName;
+        public string RootKind;
+        public string SceneName;
+        public string Category; // SAVE_DATA, GAME_LOGIC, UI_DISPLAY
+        public int PriorityScore;
+        public string SpecialKind; // "", "OBSCURED", "REACTIVE"
+        public string ValueTypeName;
+        public bool HasSetter;
+
+        public Type StaticRootType;
+        public WeakReference RootRef;
+        public AccessStep[] Steps;
+
+        public object InitialValue;
+        public object PreviousValue;
+        public object CurrentValue;
+
+        public bool TryGetRoot(IRuntimeBridge bridge, out object rootObj)
+        {
+            if (StaticRootType != null)
+            {
+                rootObj = null;
+                return true;
+            }
+            if (RootRef != null && RootRef.IsAlive)
+            {
+                rootObj = RootRef.Target;
+                return rootObj != null && bridge.IsAlive(rootObj);
+            }
+            rootObj = null;
+            return false;
+        }
+    }
+
+    public sealed class FrozenEntry
+    {
+        public string Id;
+        public string Path;
+        public string TargetValueString;
+        public bool UseSetter;
+        public TrackedEntry Entry;
+    }
+
+    /// <summary>
+    /// Core Managed Runtime Inspector, Value-Diff Scanner, Safe Writer (with ObscuredType/ACTk,
+    /// UniRx ReactiveProperty, Property Setter, and recursive struct write-back), and Freeze Engine.
+    /// </summary>
+    public sealed class ManagedInspectorEngine
+    {
+        private readonly IRuntimeBridge _bridge;
+        private readonly Dictionary<string, TrackedEntry> _registry = new Dictionary<string, TrackedEntry>(StringComparer.Ordinal);
+        private readonly Dictionary<string, FrozenEntry> _freezes = new Dictionary<string, FrozenEntry>(StringComparer.Ordinal);
+        private List<TrackedEntry> _activeScanResults = new List<TrackedEntry>();
+        private int _nextId = 1;
+
+        public int FrozenCount => _freezes.Count;
+        public int ActiveScanCount => _activeScanResults.Count;
+
+        public ManagedInspectorEngine(IRuntimeBridge bridge)
+        {
+            _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
+        }
+
+        // =========================================================================
+        // 1. SEMANTIC / KEYWORD / PRESET SEARCH (Instant — No Guessing Addresses!)
+        // =========================================================================
+        public List<Dictionary<string, object>> SearchByName(string query, string preset, bool includeUi, int maxResults = 150)
+        {
+            var matches = new List<TrackedEntry>();
+            var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
+
+            foreach (var root in _bridge.EnumerateRoots(includeUi))
+            {
+                if (matches.Count >= maxResults * 3) break;
+                WalkRoot(root, includeUi, maxDepth: 4, visited, entry =>
+                {
+                    if (PresetKeywords.MatchesQueryOrPreset(entry.Path, query, preset))
+                    {
+                        matches.Add(entry);
+                    }
+                });
+            }
+
+            matches.Sort((a, b) =>
+            {
+                int cmp = b.PriorityScore.CompareTo(a.PriorityScore);
+                if (cmp != 0) return cmp;
+                return string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase);
+            });
+
+            if (matches.Count > maxResults)
+                matches = matches.GetRange(0, maxResults);
+
+            var output = new List<Dictionary<string, object>>(matches.Count);
+            foreach (var m in matches)
+            {
+                RegisterEntry(m);
+                output.Add(SerializeEntry(m));
+            }
+            return output;
+        }
+
+        // =========================================================================
+        // 2. STATEFUL MANAGED VALUE-DIFF SCANNER (First Scan -> Changed/Inc/Dec)
+        // =========================================================================
+        public Dictionary<string, object> FirstScan(string mode, string valueStr, string valueMaxStr, string valueTypeFilter, bool includeUi, int maxReturn = 200)
+        {
+            _activeScanResults.Clear();
+            var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
+
+            bool hasNum = TryParseDouble(valueStr, out var targetNum);
+            bool hasMax = TryParseDouble(valueMaxStr, out var maxNum);
+            string normalizedMode = (mode ?? "exact").ToLowerInvariant();
+            string normalizedType = (valueTypeFilter ?? "all").ToLowerInvariant();
+
+            foreach (var root in _bridge.EnumerateRoots(includeUi))
+            {
+                WalkRoot(root, includeUi, maxDepth: 5, visited, entry =>
+                {
+                    if (!MatchesValueTypeFilter(entry.CurrentValue, normalizedType))
+                        return;
+
+                    bool matched = false;
+                    switch (normalizedMode)
+                    {
+                        case "unknown":
+                        case "any":
+                            matched = IsNumeric(entry.CurrentValue) || entry.CurrentValue is bool;
+                            break;
+                        case "exact":
+                            matched = MatchesExact(entry.CurrentValue, valueStr, hasNum, targetNum);
+                            break;
+                        case "range":
+                            if (hasNum && hasMax && TryToDouble(entry.CurrentValue, out var curR))
+                                matched = curR >= targetNum && curR <= maxNum;
+                            break;
+                        case "contains":
+                            if (entry.CurrentValue is string s && !string.IsNullOrEmpty(valueStr))
+                                matched = s.IndexOf(valueStr, StringComparison.OrdinalIgnoreCase) >= 0;
+                            break;
+                        default:
+                            matched = MatchesExact(entry.CurrentValue, valueStr, hasNum, targetNum);
+                            break;
+                    }
+
+                    if (matched)
+                    {
+                        entry.InitialValue = entry.CurrentValue;
+                        entry.PreviousValue = entry.CurrentValue;
+                        RegisterEntry(entry);
+                        _activeScanResults.Add(entry);
+                    }
+                });
+            }
+
+            SortScanResults();
+            return BuildScanPayload(maxReturn);
+        }
+
+        public Dictionary<string, object> NextScan(string mode, string valueStr, string valueMaxStr, int maxReturn = 200)
+        {
+            bool hasNum = TryParseDouble(valueStr, out var targetNum);
+            bool hasMax = TryParseDouble(valueMaxStr, out var maxNum);
+            string normalizedMode = (mode ?? "exact").ToLowerInvariant();
+
+            var survivors = new List<TrackedEntry>();
+            foreach (var entry in _activeScanResults)
+            {
+                if (!TryReadEntryValue(entry, out var currentVal))
+                    continue;
+
+                var prevVal = entry.CurrentValue;
+                bool matched = false;
+
+                switch (normalizedMode)
+                {
+                    case "exact":
+                        matched = MatchesExact(currentVal, valueStr, hasNum, targetNum);
+                        break;
+                    case "changed":
+                        matched = !ValuesEqual(prevVal, currentVal);
+                        break;
+                    case "unchanged":
+                        matched = ValuesEqual(prevVal, currentVal);
+                        break;
+                    case "increased":
+                        if (TryToDouble(prevVal, out var pInc) && TryToDouble(currentVal, out var cInc))
+                            matched = cInc > pInc + 1e-6;
+                        break;
+                    case "decreased":
+                        if (TryToDouble(prevVal, out var pDec) && TryToDouble(currentVal, out var cDec))
+                            matched = cDec < pDec - 1e-6;
+                        break;
+                    case "increased_by":
+                        if (hasNum && TryToDouble(prevVal, out var pIb) && TryToDouble(currentVal, out var cIb))
+                            matched = Math.Abs((cIb - pIb) - targetNum) < 1e-3;
+                        break;
+                    case "decreased_by":
+                        if (hasNum && TryToDouble(prevVal, out var pDb) && TryToDouble(currentVal, out var cDb))
+                            matched = Math.Abs((pDb - cDb) - targetNum) < 1e-3;
+                        break;
+                    case "range":
+                        if (hasNum && hasMax && TryToDouble(currentVal, out var cRg))
+                            matched = cRg >= targetNum && cRg <= maxNum;
+                        break;
+                }
+
+                if (matched)
+                {
+                    entry.PreviousValue = prevVal;
+                    entry.CurrentValue = currentVal;
+                    survivors.Add(entry);
+                }
+            }
+
+            _activeScanResults = survivors;
+            SortScanResults();
+            return BuildScanPayload(maxReturn);
+        }
+
+        public void ResetScan()
+        {
+            _activeScanResults.Clear();
+        }
+
+        public List<Dictionary<string, object>> RefreshEntries(IEnumerable<string> ids)
+        {
+            var result = new List<Dictionary<string, object>>();
+            if (ids == null) return result;
+            foreach (var id in ids)
+            {
+                if (_registry.TryGetValue(id, out var entry) && TryReadEntryValue(entry, out var val))
+                {
+                    entry.PreviousValue = entry.CurrentValue;
+                    entry.CurrentValue = val;
+                    result.Add(SerializeEntry(entry));
+                }
+            }
+            return result;
+        }
+
+        // =========================================================================
+        // 3. SAFE VALUE WRITER (Setter + ObscuredInt + ReactiveProperty + Struct Write-Back)
+        // =========================================================================
+        public (bool Ok, string Error, Dictionary<string, object> Updated) WriteValue(string id, string newValueStr, bool useSetter = true)
+        {
+            if (!_registry.TryGetValue(id, out var entry))
+                return (false, "Entry not found or expired. Please scan again.", null);
+
+            if (!WriteEntryInternal(entry, newValueStr, useSetter, out var err))
+                return (false, err, null);
+
+            if (TryReadEntryValue(entry, out var verified))
+            {
+                entry.PreviousValue = entry.CurrentValue;
+                entry.CurrentValue = verified;
+            }
+            return (true, null, SerializeEntry(entry));
+        }
+
+        public (bool Ok, string Error) SetFreeze(string id, string targetValueStr, bool enabled, bool useSetter = true)
+        {
+            if (!enabled)
+            {
+                _freezes.Remove(id);
+                return (true, null);
+            }
+
+            if (!_registry.TryGetValue(id, out var entry))
+                return (false, "Entry not found.");
+
+            // Apply immediately once
+            var writeRes = WriteEntryInternal(entry, targetValueStr, useSetter, out var err);
+            if (!writeRes)
+                return (false, err);
+
+            _freezes[id] = new FrozenEntry
+            {
+                Id = id,
+                Path = entry.Path,
+                TargetValueString = targetValueStr,
+                UseSetter = useSetter,
+                Entry = entry
+            };
+            return (true, null);
+        }
+
+        public List<Dictionary<string, object>> GetFrozenList()
+        {
+            var list = new List<Dictionary<string, object>>();
+            foreach (var kv in _freezes)
+            {
+                list.Add(new Dictionary<string, object>
+                {
+                    ["id"] = kv.Value.Id,
+                    ["path"] = kv.Value.Path,
+                    ["value"] = kv.Value.TargetValueString,
+                    ["useSetter"] = kv.Value.UseSetter
+                });
+            }
+            return list;
+        }
+
+        public void TickFreezes()
+        {
+            if (_freezes.Count == 0) return;
+            List<string> dead = null;
+
+            foreach (var kv in _freezes)
+            {
+                var f = kv.Value;
+                if (!f.Entry.TryGetRoot(_bridge, out _))
+                {
+                    if (dead == null) dead = new List<string>();
+                    dead.Add(kv.Key);
+                    continue;
+                }
+                WriteEntryInternal(f.Entry, f.TargetValueString, f.UseSetter, out _);
+            }
+
+            if (dead != null)
+            {
+                foreach (var k in dead)
+                    _freezes.Remove(k);
+            }
+        }
+
+        // =========================================================================
+        // 4. METHOD INSPECTOR & INVOKER (e.g., AddMoney, UnlockAllCG, SaveGame)
+        // =========================================================================
+        public List<Dictionary<string, object>> ListMethodsForEntry(string id)
+        {
+            var result = new List<Dictionary<string, object>>();
+            if (!_registry.TryGetValue(id, out var entry)) return result;
+            if (!TryResolveContainerObject(entry, out var targetObj, out var targetType)) return result;
+            if (targetType == null) return result;
+
+            var flags = BindingFlags.Public | BindingFlags.NonPublic |
+                        (targetObj == null ? BindingFlags.Static : BindingFlags.Instance);
+            foreach (var m in targetType.GetMethods(flags))
+            {
+                if (m.IsSpecialName || m.IsGenericMethod) continue;
+                if (m.DeclaringType == typeof(object)) continue;
+                var ps = m.GetParameters();
+                if (ps.Length > 3) continue;
+
+                bool allPrimitive = true;
+                var paramDescs = new List<object>();
+                foreach (var p in ps)
+                {
+                    if (!IsSupportedMethodArgType(p.ParameterType))
+                    {
+                        allPrimitive = false;
+                        break;
+                    }
+                    paramDescs.Add(new Dictionary<string, object>
+                    {
+                        ["name"] = p.Name,
+                        ["type"] = p.ParameterType.Name
+                    });
+                }
+                if (!allPrimitive) continue;
+
+                result.Add(new Dictionary<string, object>
+                {
+                    ["name"] = m.Name,
+                    ["returnType"] = m.ReturnType.Name,
+                    ["parameters"] = paramDescs
+                });
+            }
+
+            return result;
+        }
+
+        public (bool Ok, string ReturnValue, string Error) InvokeMethodOnEntry(string id, string methodName, List<object> rawArgs)
+        {
+            if (!_registry.TryGetValue(id, out var entry))
+                return (false, null, "Entry not found.");
+            if (!TryResolveContainerObject(entry, out var targetObj, out var targetType))
+                return (false, null, "Target object is no longer alive.");
+
+            var flags = BindingFlags.Public | BindingFlags.NonPublic |
+                        (targetObj == null ? BindingFlags.Static : BindingFlags.Instance);
+            int argCount = rawArgs?.Count ?? 0;
+
+            MethodInfo chosen = null;
+            foreach (var m in targetType.GetMethods(flags))
+            {
+                if (m.Name == methodName && !m.IsGenericMethod && m.GetParameters().Length == argCount)
+                {
+                    chosen = m;
+                    break;
+                }
+            }
+
+            if (chosen == null)
+                return (false, null, $"Method '{methodName}' with {argCount} arguments not found on {targetType.Name}.");
+
+            try
+            {
+                var ps = chosen.GetParameters();
+                var converted = new object[ps.Length];
+                for (int i = 0; i < ps.Length; i++)
+                {
+                    var raw = rawArgs[i];
+                    converted[i] = ConvertValue(raw?.ToString() ?? string.Empty, ps[i].ParameterType);
+                }
+                var ret = chosen.Invoke(targetObj, converted);
+                if (targetObj != null) _bridge.NotifyValueChanged(targetObj);
+                return (true, ret == null ? "void/null" : Convert.ToString(ret, CultureInfo.InvariantCulture), null);
+            }
+            catch (Exception ex)
+            {
+                var inner = ex.InnerException ?? ex;
+                return (false, null, inner.Message);
+            }
+        }
+
+        // =========================================================================
+        // INTERNAL OBJECT GRAPH WALKER & ACCESSORS
+        // =========================================================================
+        private void WalkRoot(
+            RootObjectDescriptor root,
+            bool includeUi,
+            int maxDepth,
+            HashSet<object> visited,
+            Action<TrackedEntry> onLeaf)
+        {
+            var rootType = root.StaticType ?? root.Instance?.GetType();
+            if (rootType == null) return;
+
+            var steps = new List<AccessStep>();
+            if (root.StaticType != null)
+            {
+                WalkMembers(root, rootType, null, root.Name, steps, 0, maxDepth, includeUi, visited, onLeaf);
+            }
+            else if (root.Instance != null && _bridge.IsAlive(root.Instance))
+            {
+                WalkObject(root, root.Instance, root.Name, steps, 0, maxDepth, includeUi, visited, onLeaf);
+            }
+        }
+
+        private void WalkObject(
+            RootObjectDescriptor root,
+            object obj,
+            string currentPath,
+            List<AccessStep> steps,
+            int depth,
+            int maxDepth,
+            bool includeUi,
+            HashSet<object> visited,
+            Action<TrackedEntry> onLeaf)
+        {
+            if (obj == null || depth > maxDepth) return;
+            var type = obj.GetType();
+
+            // 1. Leaf primitive / enum / string
+            if (IsLeafType(type))
+            {
+                EmitLeaf(root, obj, type, currentPath, steps, string.Empty, onLeaf);
+                return;
+            }
+
+            // 2. Special transparent unwrap: ObscuredInt / ObscuredFloat / ACTk encrypted structs
+            if (TryUnwrapObscured(obj, out var decryptedVal, out var decryptedType))
+            {
+                steps.Add(new AccessStep { Kind = AccessStepKind.ObscuredUnwrap, DisplayName = "(Obscured)" });
+                EmitLeaf(root, decryptedVal, decryptedType, currentPath, steps, "OBSCURED", onLeaf);
+                steps.RemoveAt(steps.Count - 1);
+                return;
+            }
+
+            // 3. Special transparent unwrap: UniRx / R3 ReactiveProperty<T>
+            if (TryUnwrapReactive(obj, out var reactiveVal, out var reactiveProp))
+            {
+                steps.Add(new AccessStep
+                {
+                    Kind = AccessStepKind.ReactiveValue,
+                    Property = reactiveProp,
+                    DisplayName = ".Value"
+                });
+                if (reactiveVal != null && IsLeafType(reactiveVal.GetType()))
+                {
+                    EmitLeaf(root, reactiveVal, reactiveVal.GetType(), currentPath + ".Value", steps, "REACTIVE", onLeaf);
+                }
+                else if (reactiveVal != null && depth < maxDepth)
+                {
+                    WalkObject(root, reactiveVal, currentPath + ".Value", steps, depth + 1, maxDepth, includeUi, visited, onLeaf);
+                }
+                steps.RemoveAt(steps.Count - 1);
+                return;
+            }
+
+            if (depth == maxDepth) return;
+
+            // Avoid infinite reference cycles
+            if (!type.IsValueType)
+            {
+                if (!visited.Add(obj))
+                    return;
+            }
+
+            // Skip Unity engine internals unless explicitly asked
+            if (!includeUi && depth > 0 && _bridge.IsUnityEngineType(type))
+                return;
+
+            // 4. Dictionaries (HUGE in Japanese Unity games for flags/stats/affection!)
+            if (obj is IDictionary dict)
+            {
+                int count = 0;
+                foreach (DictionaryEntry de in dict)
+                {
+                    if (count++ >= 128) break;
+                    if (de.Key == null) continue;
+                    string keyLabel = Convert.ToString(de.Key, CultureInfo.InvariantCulture);
+                    steps.Add(new AccessStep
+                    {
+                        Kind = AccessStepKind.DictKey,
+                        DictKey = de.Key,
+                        DisplayName = $"[{keyLabel}]"
+                    });
+                    if (de.Value != null)
+                        WalkObject(root, de.Value, $"{currentPath}[{keyLabel}]", steps, depth + 1, maxDepth, includeUi, visited, onLeaf);
+                    steps.RemoveAt(steps.Count - 1);
+                }
+                return;
+            }
+
+            // 5. Lists & Arrays
+            if (obj is IList list)
+            {
+                int cap = Math.Min(list.Count, 128);
+                for (int i = 0; i < cap; i++)
+                {
+                    object item;
+                    try { item = list[i]; } catch { continue; }
+                    if (item == null) continue;
+                    steps.Add(new AccessStep
+                    {
+                        Kind = AccessStepKind.ListIndex,
+                        ListIndex = i,
+                        DisplayName = $"[{i}]"
+                    });
+                    WalkObject(root, item, $"{currentPath}[{i}]", steps, depth + 1, maxDepth, includeUi, visited, onLeaf);
+                    steps.RemoveAt(steps.Count - 1);
+                }
+                return;
+            }
+
+            // 6. Regular class / struct members
+            WalkMembers(root, type, obj, currentPath, steps, depth, maxDepth, includeUi, visited, onLeaf);
+        }
+
+        private void WalkMembers(
+            RootObjectDescriptor root,
+            Type type,
+            object instance,
+            string currentPath,
+            List<AccessStep> steps,
+            int depth,
+            int maxDepth,
+            bool includeUi,
+            HashSet<object> visited,
+            Action<TrackedEntry> onLeaf)
+        {
+            bool isStatic = instance == null;
+            var flags = BindingFlags.Public | BindingFlags.NonPublic |
+                        (isStatic ? BindingFlags.Static : BindingFlags.Instance) |
+                        BindingFlags.DeclaredOnly;
+
+            var seenFieldNames = new HashSet<string>(StringComparer.Ordinal);
+            var walkType = type;
+            int hierarchyCap = 0;
+
+            while (walkType != null && walkType != typeof(object) && walkType != typeof(ValueType) && hierarchyCap++ < 8)
+            {
+                if (!includeUi && _bridge.IsUnityEngineType(walkType))
+                    break;
+
+                FieldInfo[] fields;
+                try { fields = walkType.GetFields(flags); }
+                catch { break; }
+
+                foreach (var field in fields)
+                {
+                    if (field.IsLiteral) continue; // skip const
+                    if (field.Name.Contains("k__BackingField") == false && field.Name.StartsWith("<")) continue;
+                    if (typeof(Delegate).IsAssignableFrom(field.FieldType)) continue;
+                    if (!seenFieldNames.Add(field.Name)) continue;
+
+                    object val;
+                    try { val = field.GetValue(instance); }
+                    catch { continue; }
+
+                    if (val == null) continue;
+
+                    string niceName = CleanFieldName(field.Name);
+                    var matchingProp = FindMatchingProperty(walkType, field.Name, niceName, isStatic);
+
+                    steps.Add(new AccessStep
+                    {
+                        Kind = AccessStepKind.Field,
+                        Field = field,
+                        Property = matchingProp,
+                        DisplayName = niceName
+                    });
+
+                    WalkObject(root, val, $"{currentPath}.{niceName}", steps, depth + 1, maxDepth, includeUi, visited, onLeaf);
+                    steps.RemoveAt(steps.Count - 1);
+                }
+
+                // Also walk public properties for IL2CPP Il2CppInterop proxies (where fields are exposed as properties!)
+                PropertyInfo[] props;
+                try { props = walkType.GetProperties(flags); }
+                catch { props = Array.Empty<PropertyInfo>(); }
+
+                foreach (var prop in props)
+                {
+                    if (!prop.CanRead || prop.GetIndexParameters().Length > 0) continue;
+                    if (typeof(Delegate).IsAssignableFrom(prop.PropertyType)) continue;
+                    // Avoid double-visiting a property whose backing field was already walked
+                    if (seenFieldNames.Contains($"<{prop.Name}>k__BackingField") ||
+                        seenFieldNames.Contains(prop.Name) ||
+                        seenFieldNames.Contains("_" + char.ToLowerInvariant(prop.Name[0]) + prop.Name.Substring(1)))
+                        continue;
+
+                    // Only auto-read properties that are primitive/leaf, Obscured, Reactive, or explicitly IL2CPP proxy properties
+                    if (!IsSafeAutoReadProperty(prop))
+                        continue;
+
+                    object val;
+                    try { val = prop.GetValue(instance, null); }
+                    catch { continue; }
+
+                    if (val == null) continue;
+
+                    steps.Add(new AccessStep
+                    {
+                        Kind = AccessStepKind.Property,
+                        Property = prop,
+                        DisplayName = prop.Name
+                    });
+
+                    WalkObject(root, val, $"{currentPath}.{prop.Name}", steps, depth + 1, maxDepth, includeUi, visited, onLeaf);
+                    steps.RemoveAt(steps.Count - 1);
+                }
+
+                walkType = isStatic ? null : walkType.BaseType;
+            }
+        }
+
+        private void EmitLeaf(
+            RootObjectDescriptor root,
+            object value,
+            Type valueType,
+            string path,
+            List<AccessStep> steps,
+            string specialKind,
+            Action<TrackedEntry> onLeaf)
+        {
+            if (steps.Count == 0) return;
+
+            var rootType = root.StaticType ?? root.Instance?.GetType();
+            var asmName = rootType?.Assembly?.GetName()?.Name ?? string.Empty;
+            var (category, score) = PresetKeywords.Classify(rootType?.FullName, asmName, path);
+
+            // Boost obscured/reactive/DontDestroyOnLoad/ScriptableObject fields — they are overwhelmingly real game data!
+            if (specialKind == "OBSCURED" || specialKind == "REACTIVE") score += 50;
+            if (root.RootKind == "DontDestroyOnLoad" || root.RootKind == "Static") score += 25;
+            if (root.RootKind == "ScriptableObject") score += 15;
+
+            var lastStep = steps[steps.Count - 1];
+            bool hasSetter = (lastStep.Property != null && lastStep.Property.CanWrite) ||
+                             specialKind == "REACTIVE" || specialKind == "OBSCURED";
+
+            var entry = new TrackedEntry
+            {
+                Path = path,
+                RootName = root.Name,
+                RootKind = root.RootKind,
+                SceneName = root.SceneName ?? string.Empty,
+                Category = category,
+                PriorityScore = score,
+                SpecialKind = specialKind,
+                ValueTypeName = valueType.Name,
+                HasSetter = hasSetter,
+                StaticRootType = root.StaticType,
+                RootRef = root.Instance != null ? new WeakReference(root.Instance) : null,
+                Steps = steps.ToArray(),
+                CurrentValue = value,
+                PreviousValue = value,
+                InitialValue = value
+            };
+
+            onLeaf(entry);
+        }
+
+        private bool TryReadEntryValue(TrackedEntry entry, out object value)
+        {
+            value = null;
+            if (!entry.TryGetRoot(_bridge, out var current))
+                return false;
+
+            for (int i = 0; i < entry.Steps.Length; i++)
+            {
+                var step = entry.Steps[i];
+                try
+                {
+                    switch (step.Kind)
+                    {
+                        case AccessStepKind.Field:
+                            current = step.Field.GetValue(current);
+                            break;
+                        case AccessStepKind.Property:
+                            current = step.Property.GetValue(current, null);
+                            break;
+                        case AccessStepKind.ListIndex:
+                            if (current is IList list && step.ListIndex >= 0 && step.ListIndex < list.Count)
+                                current = list[step.ListIndex];
+                            else
+                                return false;
+                            break;
+                        case AccessStepKind.DictKey:
+                            if (current is IDictionary dict && dict.Contains(step.DictKey))
+                                current = dict[step.DictKey];
+                            else
+                                return false;
+                            break;
+                        case AccessStepKind.ObscuredUnwrap:
+                            if (current != null && TryUnwrapObscured(current, out var dec, out _))
+                                current = dec;
+                            else
+                                return false;
+                            break;
+                        case AccessStepKind.ReactiveValue:
+                            if (current != null && step.Property != null)
+                                current = step.Property.GetValue(current, null);
+                            else
+                                return false;
+                            break;
+                    }
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
+            value = current;
+            return true;
+        }
+
+        private bool WriteEntryInternal(TrackedEntry entry, string newValueStr, bool useSetter, out string error)
+        {
+            error = null;
+            if (!entry.TryGetRoot(_bridge, out var rootObj))
+            {
+                error = "Root object is no longer alive (scene changed or unloaded).";
+                return false;
+            }
+
+            var steps = entry.Steps;
+            if (steps == null || steps.Length == 0)
+            {
+                error = "Empty reflection path.";
+                return false;
+            }
+
+            // Walk down and keep the chain of intermediate objects for recursive struct write-back!
+            var chain = new object[steps.Length];
+            object cur = rootObj;
+            for (int i = 0; i < steps.Length; i++)
+            {
+                chain[i] = cur;
+                if (i == steps.Length - 1) break;
+                var step = steps[i];
+                try
+                {
+                    switch (step.Kind)
+                    {
+                        case AccessStepKind.Field: cur = step.Field.GetValue(cur); break;
+                        case AccessStepKind.Property: cur = step.Property.GetValue(cur, null); break;
+                        case AccessStepKind.ListIndex: cur = ((IList)cur)[step.ListIndex]; break;
+                        case AccessStepKind.DictKey: cur = ((IDictionary)cur)[step.DictKey]; break;
+                        case AccessStepKind.ReactiveValue: cur = step.Property.GetValue(cur, null); break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    error = $"Failed navigating step {step.DisplayName}: {ex.Message}";
+                    return false;
+                }
+            }
+
+            // Determine target leaf write
+            var lastIdx = steps.Length - 1;
+            var lastStep = steps[lastIdx];
+            var holder = chain[lastIdx];
+
+            try
+            {
+                if (lastStep.Kind == AccessStepKind.ObscuredUnwrap)
+                {
+                    // Holder IS the ObscuredInt/ObscuredFloat struct box! Re-wrap into parent step.
+                    if (holder == null)
+                    {
+                        error = "Obscured value container is null.";
+                        return false;
+                    }
+                    var obscuredType = holder.GetType();
+                    if (!TryWrapObscured(obscuredType, newValueStr, out var wrappedObscured))
+                    {
+                        error = $"Cannot encode '{newValueStr}' into {obscuredType.Name}.";
+                        return false;
+                    }
+
+                    // Write wrapped struct into the step directly preceding ObscuredUnwrap
+                    if (lastIdx == 0)
+                    {
+                        error = "Cannot write top-level obscured root directly.";
+                        return false;
+                    }
+
+                    AssignStepValue(steps[lastIdx - 1], chain[lastIdx - 1], wrappedObscured, useSetter);
+                    PropagateStructWriteBack(steps, chain, lastIdx - 1, useSetter);
+                }
+                else if (lastStep.Kind == AccessStepKind.ReactiveValue)
+                {
+                    var prop = lastStep.Property;
+                    if (prop == null || !prop.CanWrite)
+                    {
+                        error = "ReactiveProperty.Value is read-only.";
+                        return false;
+                    }
+                    var converted = ConvertValue(newValueStr, prop.PropertyType);
+                    prop.SetValue(holder, converted, null);
+                }
+                else
+                {
+                    var targetType = GetStepTargetType(lastStep, holder, entry.CurrentValue);
+                    var converted = ConvertValue(newValueStr, targetType);
+                    AssignStepValue(lastStep, holder, converted, useSetter);
+                    PropagateStructWriteBack(steps, chain, lastIdx, useSetter);
+                }
+
+                if (rootObj != null)
+                    _bridge.NotifyValueChanged(rootObj);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = (ex.InnerException ?? ex).Message;
+                return false;
+            }
+        }
+
+        private static void AssignStepValue(AccessStep step, object holder, object newValue, bool useSetter)
+        {
+            switch (step.Kind)
+            {
+                case AccessStepKind.Field:
+                    if (useSetter && step.Property != null && step.Property.CanWrite && step.Property.GetIndexParameters().Length == 0)
+                    {
+                        try
+                        {
+                            step.Property.SetValue(holder, newValue, null);
+                            return;
+                        }
+                        catch
+                        {
+                            // Fall back to direct field write if setter threw or rejected
+                        }
+                    }
+                    step.Field.SetValue(holder, newValue);
+                    break;
+                case AccessStepKind.Property:
+                    step.Property.SetValue(holder, newValue, null);
+                    break;
+                case AccessStepKind.ListIndex:
+                    ((IList)holder)[step.ListIndex] = newValue;
+                    break;
+                case AccessStepKind.DictKey:
+                    ((IDictionary)holder)[step.DictKey] = newValue;
+                    break;
+            }
+        }
+
+        private static void PropagateStructWriteBack(AccessStep[] steps, object[] chain, int modifiedStepIdx, bool useSetter)
+        {
+            // If holder of modifiedStepIdx is a value-type struct, write it back up the chain!
+            for (int i = modifiedStepIdx; i > 0; i--)
+            {
+                var holder = chain[i];
+                if (holder == null || !holder.GetType().IsValueType)
+                    break;
+                AssignStepValue(steps[i - 1], chain[i - 1], holder, useSetter);
+            }
+        }
+
+        private bool TryResolveContainerObject(TrackedEntry entry, out object container, out Type containerType)
+        {
+            container = null;
+            containerType = null;
+            if (!entry.TryGetRoot(_bridge, out var cur))
+                return false;
+
+            if (cur == null)
+            {
+                containerType = entry.StaticRootType;
+                return containerType != null;
+            }
+
+            // Walk to the parent reference object holding this leaf
+            object lastRefObj = cur;
+            for (int i = 0; i < entry.Steps.Length - 1; i++)
+            {
+                var step = entry.Steps[i];
+                try
+                {
+                    switch (step.Kind)
+                    {
+                        case AccessStepKind.Field: cur = step.Field.GetValue(cur); break;
+                        case AccessStepKind.Property: cur = step.Property.GetValue(cur, null); break;
+                        case AccessStepKind.ListIndex: cur = ((IList)cur)[step.ListIndex]; break;
+                        case AccessStepKind.DictKey: cur = ((IDictionary)cur)[step.DictKey]; break;
+                        case AccessStepKind.ReactiveValue: cur = step.Property.GetValue(cur, null); break;
+                    }
+                    if (cur != null && !cur.GetType().IsValueType)
+                        lastRefObj = cur;
+                }
+                catch { break; }
+            }
+
+            container = lastRefObj;
+            containerType = lastRefObj?.GetType();
+            return containerType != null;
+        }
+
+        // =========================================================================
+        // OBSCURED TYPE (ACTk) & REACTIVE PROPERTY (UniRx/R3) HANDLERS
+        // =========================================================================
+        public static bool TryUnwrapObscured(object obj, out object decryptedValue, out Type decryptedType)
+        {
+            decryptedValue = null;
+            decryptedType = null;
+            if (obj == null) return false;
+
+            var type = obj.GetType();
+            var name = type.Name;
+            if (!name.StartsWith("Obscured", StringComparison.Ordinal) &&
+                !name.Contains("Encrypted") &&
+                !name.Contains("SafeInt") &&
+                !name.Contains("SafeFloat"))
+                return false;
+
+            // ACTk ObscuredInt/ObscuredFloat/etc. expose GetDecrypted()
+            var getDecrypted = type.GetMethod("GetDecrypted", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+            if (getDecrypted != null)
+            {
+                try
+                {
+                    decryptedValue = getDecrypted.Invoke(obj, null);
+                    decryptedType = getDecrypted.ReturnType;
+                    return decryptedValue != null;
+                }
+                catch { }
+            }
+
+            // Fallback: op_Implicit(ObscuredT -> T)
+            foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.Static))
+            {
+                if (m.Name == "op_Implicit" && IsLeafType(m.ReturnType))
+                {
+                    var ps = m.GetParameters();
+                    if (ps.Length == 1 && ps[0].ParameterType == type)
+                    {
+                        try
+                        {
+                            decryptedValue = m.Invoke(null, new[] { obj });
+                            decryptedType = m.ReturnType;
+                            return decryptedValue != null;
+                        }
+                        catch { }
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        public static bool TryWrapObscured(Type obscuredType, string rawValueStr, out object wrapped)
+        {
+            wrapped = null;
+            // Preferred: static op_Implicit(T -> ObscuredT)
+            foreach (var m in obscuredType.GetMethods(BindingFlags.Public | BindingFlags.Static))
+            {
+                if (m.Name == "op_Implicit" && m.ReturnType == obscuredType)
+                {
+                    var ps = m.GetParameters();
+                    if (ps.Length == 1 && IsLeafType(ps[0].ParameterType))
+                    {
+                        try
+                        {
+                            var primitive = ConvertValue(rawValueStr, ps[0].ParameterType);
+                            wrapped = m.Invoke(null, new[] { primitive });
+                            return wrapped != null;
+                        }
+                        catch { }
+                    }
+                }
+            }
+
+            // Fallback: constructor(T)
+            foreach (var ctor in obscuredType.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+            {
+                var ps = ctor.GetParameters();
+                if (ps.Length == 1 && IsLeafType(ps[0].ParameterType))
+                {
+                    try
+                    {
+                        var primitive = ConvertValue(rawValueStr, ps[0].ParameterType);
+                        wrapped = ctor.Invoke(new[] { primitive });
+                        return wrapped != null;
+                    }
+                    catch { }
+                }
+            }
+
+            return false;
+        }
+
+        public static bool TryUnwrapReactive(object obj, out object innerValue, out PropertyInfo valueProp)
+        {
+            innerValue = null;
+            valueProp = null;
+            if (obj == null) return false;
+            var type = obj.GetType();
+            if (type.Name.IndexOf("ReactiveProperty", StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
+
+            var prop = type.GetProperty("Value", BindingFlags.Public | BindingFlags.Instance);
+            if (prop == null || !prop.CanRead) return false;
+
+            try
+            {
+                innerValue = prop.GetValue(obj, null);
+                valueProp = prop;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // =========================================================================
+        // HELPERS
+        // =========================================================================
+        private void RegisterEntry(TrackedEntry entry)
+        {
+            if (string.IsNullOrEmpty(entry.Id))
+                entry.Id = "e_" + (_nextId++);
+            _registry[entry.Id] = entry;
+        }
+
+        private void SortScanResults()
+        {
+            _activeScanResults.Sort((a, b) =>
+            {
+                int cmp = b.PriorityScore.CompareTo(a.PriorityScore);
+                if (cmp != 0) return cmp;
+                return string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase);
+            });
+        }
+
+        private Dictionary<string, object> BuildScanPayload(int maxReturn)
+        {
+            int total = _activeScanResults.Count;
+            int take = Math.Min(total, maxReturn);
+            var items = new List<object>(take);
+            for (int i = 0; i < take; i++)
+                items.Add(SerializeEntry(_activeScanResults[i]));
+
+            return new Dictionary<string, object>
+            {
+                ["totalMatches"] = total,
+                ["returned"] = take,
+                ["items"] = items
+            };
+        }
+
+        private Dictionary<string, object> SerializeEntry(TrackedEntry entry)
+        {
+            return new Dictionary<string, object>
+            {
+                ["id"] = entry.Id,
+                ["path"] = entry.Path,
+                ["rootName"] = entry.RootName,
+                ["rootKind"] = entry.RootKind,
+                ["sceneName"] = entry.SceneName,
+                ["category"] = entry.Category,
+                ["priorityScore"] = entry.PriorityScore,
+                ["specialKind"] = entry.SpecialKind,
+                ["valueType"] = entry.ValueTypeName,
+                ["hasSetter"] = entry.HasSetter,
+                ["isFrozen"] = _freezes.ContainsKey(entry.Id),
+                ["value"] = FormatValue(entry.CurrentValue),
+                ["previousValue"] = FormatValue(entry.PreviousValue)
+            };
+        }
+
+        private static string FormatValue(object val)
+        {
+            if (val == null) return "null";
+            if (val is bool b) return b ? "true" : "false";
+            return Convert.ToString(val, CultureInfo.InvariantCulture) ?? string.Empty;
+        }
+
+        private static Type GetStepTargetType(AccessStep step, object holder, object currentValue)
+        {
+            switch (step.Kind)
+            {
+                case AccessStepKind.Field: return step.Field.FieldType;
+                case AccessStepKind.Property: return step.Property.PropertyType;
+                case AccessStepKind.ListIndex:
+                    if (holder != null)
+                    {
+                        var ht = holder.GetType();
+                        if (ht.IsArray) return ht.GetElementType();
+                        if (ht.IsGenericType) return ht.GetGenericArguments()[0];
+                    }
+                    return currentValue?.GetType() ?? typeof(object);
+                case AccessStepKind.DictKey:
+                    if (holder != null && holder.GetType().IsGenericType)
+                    {
+                        var args = holder.GetType().GetGenericArguments();
+                        if (args.Length == 2) return args[1];
+                    }
+                    return currentValue?.GetType() ?? typeof(object);
+                default:
+                    return currentValue?.GetType() ?? typeof(object);
+            }
+        }
+
+        public static object ConvertValue(string str, Type targetType)
+        {
+            if (targetType == typeof(string)) return str;
+            if (targetType == typeof(bool))
+            {
+                if (str == "1") return true;
+                if (str == "0") return false;
+                return bool.Parse(str);
+            }
+            if (targetType.IsEnum) return Enum.Parse(targetType, str, ignoreCase: true);
+            if (targetType == typeof(int)) return (int)Math.Round(double.Parse(str, CultureInfo.InvariantCulture));
+            if (targetType == typeof(long)) return (long)Math.Round(double.Parse(str, CultureInfo.InvariantCulture));
+            if (targetType == typeof(short)) return (short)Math.Round(double.Parse(str, CultureInfo.InvariantCulture));
+            if (targetType == typeof(byte)) return (byte)Math.Round(double.Parse(str, CultureInfo.InvariantCulture));
+            if (targetType == typeof(uint)) return (uint)Math.Round(double.Parse(str, CultureInfo.InvariantCulture));
+            if (targetType == typeof(float)) return float.Parse(str, CultureInfo.InvariantCulture);
+            if (targetType == typeof(double)) return double.Parse(str, CultureInfo.InvariantCulture);
+            if (targetType == typeof(decimal)) return decimal.Parse(str, CultureInfo.InvariantCulture);
+            return Convert.ChangeType(str, targetType, CultureInfo.InvariantCulture);
+        }
+
+        private static bool IsLeafType(Type t)
+        {
+            return t.IsPrimitive || t == typeof(decimal) || t == typeof(string) || t.IsEnum;
+        }
+
+        private static bool IsSupportedMethodArgType(Type t)
+        {
+            return t == typeof(int) || t == typeof(float) || t == typeof(double) ||
+                   t == typeof(long) || t == typeof(bool) || t == typeof(string);
+        }
+
+        private static bool IsSafeAutoReadProperty(PropertyInfo prop)
+        {
+            if (!prop.CanRead || !prop.CanWrite) return false;
+            var pt = prop.PropertyType;
+            if (IsLeafType(pt)) return true;
+            if (pt.Name.StartsWith("Obscured", StringComparison.Ordinal)) return true;
+            if (pt.Name.IndexOf("ReactiveProperty", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            // IL2CPP proxy classes expose fields as writable properties on Il2CppObjectBase subclasses
+            var declName = prop.DeclaringType?.BaseType?.FullName ?? string.Empty;
+            if (declName.IndexOf("Il2Cpp", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+            return false;
+        }
+
+        private static string CleanFieldName(string rawName)
+        {
+            if (rawName.StartsWith("<") && rawName.EndsWith(">k__BackingField"))
+                return rawName.Substring(1, rawName.Length - ">k__BackingField".Length - 1);
+            return rawName;
+        }
+
+        private static PropertyInfo FindMatchingProperty(Type type, string rawFieldName, string cleanName, bool isStatic)
+        {
+            var flags = BindingFlags.Public | BindingFlags.NonPublic |
+                        (isStatic ? BindingFlags.Static : BindingFlags.Instance);
+
+            var candidates = new List<string> { cleanName };
+            if (cleanName.StartsWith("m_", StringComparison.Ordinal) && cleanName.Length > 2)
+                candidates.Add(cleanName.Substring(2));
+            if (cleanName.StartsWith("_", StringComparison.Ordinal) && cleanName.Length > 1)
+                candidates.Add(cleanName.Substring(1));
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var c = candidates[i];
+                var p = type.GetProperty(c, flags);
+                if (p != null && p.CanWrite) return p;
+                if (c.Length > 0 && char.IsLower(c[0]))
+                {
+                    var pascal = char.ToUpperInvariant(c[0]) + c.Substring(1);
+                    p = type.GetProperty(pascal, flags);
+                    if (p != null && p.CanWrite) return p;
+                }
+            }
+            return null;
+        }
+
+        private static bool IsNumeric(object val)
+        {
+            return val is int || val is long || val is float || val is double ||
+                   val is short || val is byte || val is uint || val is ulong ||
+                   val is sbyte || val is ushort || val is decimal;
+        }
+
+        private static bool TryToDouble(object val, out double d)
+        {
+            if (val != null && IsNumeric(val))
+            {
+                d = Convert.ToDouble(val, CultureInfo.InvariantCulture);
+                return !double.IsNaN(d) && !double.IsInfinity(d);
+            }
+            d = 0d;
+            return false;
+        }
+
+        private static bool TryParseDouble(string s, out double d)
+        {
+            if (string.IsNullOrWhiteSpace(s)) { d = 0d; return false; }
+            return double.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out d);
+        }
+
+        private static bool MatchesValueTypeFilter(object val, string filter)
+        {
+            if (val == null) return false;
+            switch (filter)
+            {
+                case "int": return val is int || val is long || val is short || val is byte || val is uint;
+                case "float": return val is float || val is double || val is decimal;
+                case "bool": return val is bool;
+                case "string": return val is string;
+                case "numeric": return IsNumeric(val);
+                default: return IsNumeric(val) || val is bool || val is string;
+            }
+        }
+
+        private static bool MatchesExact(object val, string valueStr, bool hasNum, double targetNum)
+        {
+            if (val == null) return false;
+            if (hasNum && TryToDouble(val, out var curNum))
+                return Math.Abs(curNum - targetNum) < 1e-3;
+            if (val is bool b && bool.TryParse(valueStr, out var tb))
+                return b == tb;
+            return string.Equals(FormatValue(val), valueStr?.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool ValuesEqual(object a, object b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null) return false;
+            if (TryToDouble(a, out var da) && TryToDouble(b, out var db))
+                return Math.Abs(da - db) < 1e-5;
+            return Equals(a, b);
+        }
+
+        private sealed class ReferenceEqualityComparer : IEqualityComparer<object>
+        {
+            public static readonly ReferenceEqualityComparer Instance = new ReferenceEqualityComparer();
+            public new bool Equals(object x, object y) => ReferenceEquals(x, y);
+            public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
+        }
+    }
+}

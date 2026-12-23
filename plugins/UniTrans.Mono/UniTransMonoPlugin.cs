@@ -1,0 +1,408 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using BepInEx;
+using HarmonyLib;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UniTrans.Core.Inspector;
+using UniTrans.Core.Protocol;
+using UniTrans.Core.Translation;
+using UniTrans.Mono.Fonts;
+using UniTrans.Mono.Hooks;
+using UniTrans.Mono.Inspector;
+using UniTrans.Mono.Overlay;
+
+namespace UniTrans.Mono
+{
+    [BepInPlugin("com.unitrans.studio.mono", "UniTrans Studio Mono Runtime", "1.0.0")]
+    public sealed class UniTransMonoPlugin : BaseUnityPlugin
+    {
+        private RuntimeConfig _config;
+        private TranslationCache _cache;
+        private VietnameseFontPatcher _fontPatcher;
+        private MonoTextHooks _textHooks;
+        private ManagedInspectorEngine _inspector;
+        private IpcClient _ipc;
+        private MonoOverlay _overlay;
+        private Harmony _harmony;
+
+        private float _sweepTimer;
+        private float _freezeTimer;
+        private float _heartbeatTimer;
+        private float _saveCacheTimer;
+
+        private void Awake()
+        {
+            var pluginDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? Paths.PluginPath;
+            _config = RuntimeConfig.Load(pluginDir);
+
+            _cache = new TranslationCache();
+            _cache.SetCacheFile(_config.LocalCachePath);
+
+            _fontPatcher = new VietnameseFontPatcher(msg => Logger.LogInfo(msg));
+            _inspector = new ManagedInspectorEngine(new MonoRuntimeBridge());
+
+            _ipc = new IpcClient(
+                _config.IpcHost,
+                _config.IpcPort,
+                BuildHelloMessage,
+                msg => Logger.LogInfo(msg));
+
+            _textHooks = new MonoTextHooks(
+                _config,
+                _cache,
+                _fontPatcher,
+                OnTextCaptured,
+                msg => Logger.LogInfo(msg));
+
+            _overlay = new MonoOverlay(_config, _ipc, _cache, _textHooks, _inspector);
+
+            _harmony = new Harmony("com.unitrans.studio.mono.hooks");
+            _textHooks.Install(_harmony);
+
+            SceneManager.sceneLoaded += OnSceneLoaded;
+            _ipc.Start();
+
+            Logger.LogInfo($"UniTrans Studio Mono v1.0.0 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}");
+        }
+
+        private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            _sweepTimer = 0.65f; // trigger immediate sweep right after scene initializes
+        }
+
+        private void Update()
+        {
+            float dt = Time.unscaledDeltaTime;
+
+            // Hotkeys
+            if (Input.GetKeyDown(KeyCode.F8))
+                _config.OverlayVisible = !_config.OverlayVisible;
+
+            if ((Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt)) && Input.GetKeyDown(KeyCode.T))
+            {
+                _config.TranslationEnabled = !_config.TranslationEnabled;
+                _textHooks.RefreshAllTrackedDisplay();
+                Logger.LogInfo($"[UniTrans] Translation toggled: {_config.TranslationEnabled}");
+            }
+
+            if ((Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt)) && Input.GetKeyDown(KeyCode.R))
+            {
+                _textHooks.SweepActiveSceneTexts();
+                Logger.LogInfo("[UniTrans] Forced UI sweep completed.");
+            }
+
+            // 1. Drain IPC commands from Desktop App on Unity main thread
+            _ipc.DrainIncoming(HandleIpcCommand, 24);
+
+            // 2. Tick typewriter debouncer & dispatch micro-batched translation requests
+            _textHooks.Tick();
+            DispatchTranslationBatch();
+
+            // 3. Periodic scene text sweep (catches static prefabs & newly opened menus)
+            _sweepTimer += dt;
+            if (_sweepTimer >= 0.85f)
+            {
+                _sweepTimer = 0f;
+                _textHooks.SweepActiveSceneTexts();
+            }
+
+            // 4. Apply frozen/locked stats smoothly
+            _freezeTimer += dt;
+            if (_freezeTimer >= 0.1f)
+            {
+                _freezeTimer = 0f;
+                _inspector.TickFreezes();
+            }
+
+            // 5. Heartbeat telemetry to Desktop App
+            _heartbeatTimer += dt;
+            if (_heartbeatTimer >= 2.0f && _ipc.IsConnected)
+            {
+                _heartbeatTimer = 0f;
+                _ipc.Send(new Dictionary<string, object>
+                {
+                    ["type"] = "stats_heartbeat",
+                    ["gameId"] = _config.GameId,
+                    ["scene"] = SceneManager.GetActiveScene().name ?? "",
+                    ["cachedCount"] = _cache.CachedCount,
+                    ["hookedCount"] = _textHooks.HookedComponentCount,
+                    ["translatedCount"] = _textHooks.TranslatedAppliedCount,
+                    ["frozenCount"] = _inspector.FrozenCount,
+                    ["translationEnabled"] = _config.TranslationEnabled
+                });
+            }
+
+            // 6. Periodic local cache save for offline playback
+            _saveCacheTimer += dt;
+            if (_saveCacheTimer >= 15.0f)
+            {
+                _saveCacheTimer = 0f;
+                _cache.SaveToDisk();
+            }
+        }
+
+        private void OnGUI()
+        {
+            _overlay?.Draw();
+        }
+
+        private void OnApplicationQuit()
+        {
+            _cache?.SaveToDisk();
+            _ipc?.Dispose();
+        }
+
+        private void OnTextCaptured(string original, string translated, string componentType, string sceneName)
+        {
+            if (!_ipc.IsConnected) return;
+            _ipc.Send(new Dictionary<string, object>
+            {
+                ["type"] = "text_captured",
+                ["gameId"] = _config.GameId,
+                ["original"] = original,
+                ["translated"] = translated ?? "",
+                ["componentType"] = componentType,
+                ["sceneName"] = sceneName
+            });
+        }
+
+        private void DispatchTranslationBatch()
+        {
+            if (!_ipc.IsConnected || !_config.TranslationEnabled) return;
+            long nowMs = Environment.TickCount & int.MaxValue;
+            var batch = _cache.PopBatchIfReady(nowMs, maxBatchSize: 16, flushIntervalMs: 120);
+            if (batch == null || batch.Count == 0) return;
+
+            var items = new List<object>(batch.Count);
+            for (int i = 0; i < batch.Count; i++)
+            {
+                var b = batch[i];
+                items.Add(new Dictionary<string, object>
+                {
+                    ["key"] = b.Key,
+                    ["original"] = b.Original,
+                    ["masked"] = b.Mask.MaskedCore,
+                    ["componentType"] = b.ComponentType,
+                    ["sceneName"] = b.SceneName
+                });
+            }
+
+            _ipc.Send(new Dictionary<string, object>
+            {
+                ["type"] = "translate_batch",
+                ["gameId"] = _config.GameId,
+                ["items"] = items
+            });
+        }
+
+        private Dictionary<string, object> BuildHelloMessage()
+        {
+            return new Dictionary<string, object>
+            {
+                ["type"] = "hello",
+                ["gameId"] = _config.GameId,
+                ["productName"] = Application.productName ?? "",
+                ["companyName"] = Application.companyName ?? "",
+                ["unityVersion"] = Application.unityVersion ?? "",
+                ["backend"] = "mono",
+                ["arch"] = IntPtr.Size == 8 ? "x64" : "x86",
+                ["persistentDataPath"] = Application.persistentDataPath ?? "",
+                ["dataPath"] = Application.dataPath ?? "",
+                ["scene"] = SceneManager.GetActiveScene().name ?? ""
+            };
+        }
+
+        private void HandleIpcCommand(Dictionary<string, object> msg)
+        {
+            var type = msg.GetString("type", "");
+            var reqId = msg.GetString("requestId", "");
+
+            switch (type)
+            {
+                case "translation_result":
+                {
+                    var items = msg.GetList("items");
+                    if (items != null)
+                    {
+                        for (int i = 0; i < items.Count; i++)
+                        {
+                            if (items[i] is Dictionary<string, object> item)
+                            {
+                                var key = item.GetString("key", "");
+                                var translatedMasked = item.GetString("translated", "");
+                                bool isRawFull = item.GetBool("isFullText", false);
+                                string finalText = isRawFull
+                                    ? translatedMasked
+                                    : _cache.ApplyMaskedResult(key, translatedMasked);
+
+                                if (isRawFull)
+                                    _cache.Set(key, finalText);
+
+                                if (!string.IsNullOrEmpty(finalText))
+                                    _textHooks.ApplyTranslationForKey(key, finalText);
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                case "reload_translations":
+                {
+                    var entries = msg.GetDict("entries");
+                    if (entries != null)
+                    {
+                        _cache.BulkLoad(entries);
+                        _textHooks.RefreshAllTrackedDisplay();
+                    }
+                    if (!string.IsNullOrEmpty(reqId))
+                        _ipc.SendResponse(reqId, true, new Dictionary<string, object> { ["cachedCount"] = _cache.CachedCount });
+                    break;
+                }
+
+                case "set_config":
+                {
+                    _config.ApplyFromDict(msg);
+                    _textHooks.RefreshAllTrackedDisplay();
+                    if (!string.IsNullOrEmpty(reqId))
+                        _ipc.SendResponse(reqId, true);
+                    break;
+                }
+
+                case "sweep_ui":
+                {
+                    _textHooks.SweepActiveSceneTexts();
+                    if (!string.IsNullOrEmpty(reqId))
+                        _ipc.SendResponse(reqId, true, new Dictionary<string, object> { ["hookedCount"] = _textHooks.HookedComponentCount });
+                    break;
+                }
+
+                case "get_game_info":
+                {
+                    _ipc.SendResponse(reqId, true, BuildHelloMessage());
+                    break;
+                }
+
+                case "stat_search":
+                {
+                    var query = msg.GetString("query", "");
+                    var preset = msg.GetString("preset", "");
+                    var includeUi = msg.GetBool("includeUi", false);
+                    var maxResults = msg.GetInt("maxResults", 150);
+                    var items = _inspector.SearchByName(query, preset, includeUi, maxResults);
+                    _ipc.SendResponse(reqId, true, new Dictionary<string, object>
+                    {
+                        ["totalMatches"] = items.Count,
+                        ["items"] = items
+                    });
+                    break;
+                }
+
+                case "stat_scan_first":
+                {
+                    var mode = msg.GetString("mode", "exact");
+                    var val = msg.GetString("value", "");
+                    var valMax = msg.GetString("valueMax", "");
+                    var valType = msg.GetString("valueType", "all");
+                    var includeUi = msg.GetBool("includeUi", false);
+                    var res = _inspector.FirstScan(mode, val, valMax, valType, includeUi);
+                    _ipc.SendResponse(reqId, true, res);
+                    break;
+                }
+
+                case "stat_scan_next":
+                {
+                    var mode = msg.GetString("mode", "changed");
+                    var val = msg.GetString("value", "");
+                    var valMax = msg.GetString("valueMax", "");
+                    var res = _inspector.NextScan(mode, val, valMax);
+                    _ipc.SendResponse(reqId, true, res);
+                    break;
+                }
+
+                case "stat_scan_reset":
+                {
+                    _inspector.ResetScan();
+                    _ipc.SendResponse(reqId, true);
+                    break;
+                }
+
+                case "stat_refresh":
+                {
+                    var rawIds = msg.GetList("ids");
+                    var ids = new List<string>();
+                    if (rawIds != null)
+                        foreach (var r in rawIds)
+                            if (r != null) ids.Add(r.ToString());
+                    var refreshed = _inspector.RefreshEntries(ids);
+                    _ipc.SendResponse(reqId, true, new Dictionary<string, object> { ["items"] = refreshed });
+                    break;
+                }
+
+                case "stat_write":
+                {
+                    var id = msg.GetString("id", "");
+                    var val = msg.GetString("value", "");
+                    var useSetter = msg.GetBool("useSetter", true);
+                    var (ok, err, updated) = _inspector.WriteValue(id, val, useSetter);
+                    _ipc.SendResponse(reqId, ok, updated, err);
+                    break;
+                }
+
+                case "stat_freeze":
+                {
+                    var id = msg.GetString("id", "");
+                    var val = msg.GetString("value", "");
+                    var enabled = msg.GetBool("enabled", true);
+                    var useSetter = msg.GetBool("useSetter", true);
+                    var (ok, err) = _inspector.SetFreeze(id, val, enabled, useSetter);
+                    _ipc.SendResponse(reqId, ok, new Dictionary<string, object> { ["frozen"] = _inspector.GetFrozenList() }, err);
+                    break;
+                }
+
+                case "stat_list_methods":
+                {
+                    var id = msg.GetString("id", "");
+                    var methods = _inspector.ListMethodsForEntry(id);
+                    _ipc.SendResponse(reqId, true, new Dictionary<string, object> { ["methods"] = methods });
+                    break;
+                }
+
+                case "stat_invoke_method":
+                {
+                    var id = msg.GetString("id", "");
+                    var methodName = msg.GetString("methodName", "");
+                    var args = msg.GetList("args");
+                    var (ok, ret, err) = _inspector.InvokeMethodOnEntry(id, methodName, args);
+                    _ipc.SendResponse(reqId, ok, new Dictionary<string, object> { ["returnValue"] = ret ?? "" }, err);
+                    break;
+                }
+
+                case "playerprefs_set":
+                {
+                    var key = msg.GetString("key", "");
+                    var valueType = msg.GetString("valueType", "string").ToLowerInvariant();
+                    var valStr = msg.GetString("value", "");
+                    try
+                    {
+                        if (valueType == "int")
+                            PlayerPrefs.SetInt(key, Convert.ToInt32(valStr));
+                        else if (valueType == "float")
+                            PlayerPrefs.SetFloat(key, Convert.ToSingle(valStr, System.Globalization.CultureInfo.InvariantCulture));
+                        else
+                            PlayerPrefs.SetString(key, valStr);
+                        PlayerPrefs.Save();
+                        _ipc.SendResponse(reqId, true);
+                    }
+                    catch (Exception ex)
+                    {
+                        _ipc.SendResponse(reqId, false, null, ex.Message);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}

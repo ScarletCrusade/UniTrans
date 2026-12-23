@@ -1,0 +1,422 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using BepInEx;
+using BepInEx.Unity.IL2CPP;
+using HarmonyLib;
+using UniTrans.Core.Inspector;
+using UniTrans.Core.Protocol;
+using UniTrans.Core.Translation;
+using UniTrans.IL2CPP.Fonts;
+using UniTrans.IL2CPP.Hooks;
+using UniTrans.IL2CPP.Inspector;
+
+namespace UniTrans.IL2CPP
+{
+    [BepInPlugin("com.unitrans.studio.il2cpp", "UniTrans Studio IL2CPP Runtime", "1.0.0")]
+    public sealed class UniTransIl2CppPlugin : BasePlugin
+    {
+        internal static UniTransIl2CppPlugin PluginInstance { get; private set; }
+        internal Il2CppRuntimeConfig RuntimeConfig { get; private set; }
+        internal TranslationCache Cache { get; private set; }
+        internal Il2CppFontPatcher FontPatcher { get; private set; }
+        internal Il2CppTextHooks TextHooks { get; private set; }
+        internal ManagedInspectorEngine Inspector { get; private set; }
+        internal IpcClient Ipc { get; private set; }
+
+        private Harmony _harmony;
+        private long _lastFrameTickMs;
+        private long _lastSweepMs;
+        private long _lastFreezeMs;
+        private long _lastHeartbeatMs;
+        private long _lastSaveMs;
+        private MethodInfo _getKeyDownInt;
+        private MethodInfo _getKeyInt;
+        private bool _inputResolved;
+
+        public override void Load()
+        {
+            PluginInstance = this;
+            var pluginDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? Paths.PluginPath;
+            RuntimeConfig = Il2CppRuntimeConfig.Load(pluginDir);
+
+            Cache = new TranslationCache();
+            Cache.SetCacheFile(RuntimeConfig.LocalCachePath);
+
+            FontPatcher = new Il2CppFontPatcher(msg => Log.LogInfo(msg));
+            Inspector = new ManagedInspectorEngine(new Il2CppRuntimeBridge());
+
+            Ipc = new IpcClient(
+                RuntimeConfig.IpcHost,
+                RuntimeConfig.IpcPort,
+                BuildHelloMessage,
+                msg => Log.LogInfo(msg));
+
+            TextHooks = new Il2CppTextHooks(
+                RuntimeConfig,
+                Cache,
+                FontPatcher,
+                OnTextCaptured,
+                msg => Log.LogInfo(msg));
+
+            _harmony = new Harmony("com.unitrans.studio.il2cpp.hooks");
+            TextHooks.Install(_harmony);
+            InstallMainThreadPump(_harmony);
+
+            Ipc.Start();
+
+            Log.LogInfo($"UniTrans Studio IL2CPP v1.0.0 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
+        }
+
+        /// <summary>
+        /// Installs a version-independent main-thread tick pump via Harmony on Unity's per-frame Canvas/Camera callbacks.
+        /// Eliminates any compile-time dependency on game-specific UnityEngine.CoreModule proxy DLLs!
+        /// </summary>
+        private void InstallMainThreadPump(Harmony harmony)
+        {
+            var tickMethod = new HarmonyMethod(typeof(UniTransIl2CppPlugin), nameof(Postfix_MainThreadFrameTick));
+            int hooked = 0;
+
+            var canvasType = Il2CppTypeLookup.Find("UnityEngine.Canvas");
+            var sendWillRender = canvasType?.GetMethod("SendWillRenderCanvases", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (sendWillRender != null)
+            {
+                try { harmony.Patch(sendWillRender, postfix: tickMethod); hooked++; }
+                catch { }
+            }
+
+            var appType = Il2CppUnityHelper.ApplicationType;
+            var callBeforeRender = appType?.GetMethod("CallBeforeRender", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (callBeforeRender != null)
+            {
+                try { harmony.Patch(callBeforeRender, postfix: tickMethod); hooked++; }
+                catch { }
+            }
+
+            var camType = Il2CppTypeLookup.Find("UnityEngine.Camera");
+            var firePreRender = camType?.GetMethod("FireOnPreRender", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (firePreRender != null)
+            {
+                try { harmony.Patch(firePreRender, postfix: tickMethod); hooked++; }
+                catch { }
+            }
+
+            Log.LogInfo($"[IL2CPP] Main-thread frame pump active ({hooked} Unity callbacks hooked).");
+        }
+
+        private static void Postfix_MainThreadFrameTick()
+        {
+            PluginInstance?.OnMainThreadTick();
+        }
+
+        private void OnMainThreadTick()
+        {
+            long now = Environment.TickCount64;
+            if (now - _lastFrameTickMs < 16) return; // Cap at ~60Hz
+            _lastFrameTickMs = now;
+
+            CheckHotkeys();
+
+            Ipc.DrainIncoming(HandleIpcCommand, 24);
+            TextHooks.Tick();
+            DispatchBatch();
+
+            if (now - _lastSweepMs >= 900)
+            {
+                _lastSweepMs = now;
+                TextHooks.SweepActiveSceneTexts();
+            }
+
+            if (now - _lastFreezeMs >= 100)
+            {
+                _lastFreezeMs = now;
+                Inspector.TickFreezes();
+            }
+
+            if (now - _lastHeartbeatMs >= 2000 && Ipc.IsConnected)
+            {
+                _lastHeartbeatMs = now;
+                Ipc.Send(new Dictionary<string, object>
+                {
+                    ["type"] = "stats_heartbeat",
+                    ["gameId"] = RuntimeConfig.GameId,
+                    ["scene"] = Il2CppTextHooks.GetActiveSceneName(),
+                    ["cachedCount"] = Cache.CachedCount,
+                    ["hookedCount"] = TextHooks.HookedComponentCount,
+                    ["translatedCount"] = TextHooks.TranslatedAppliedCount,
+                    ["frozenCount"] = Inspector.FrozenCount,
+                    ["translationEnabled"] = RuntimeConfig.TranslationEnabled
+                });
+            }
+
+            if (now - _lastSaveMs >= 15000)
+            {
+                _lastSaveMs = now;
+                Cache.SaveToDisk();
+            }
+        }
+
+        private void DispatchBatch()
+        {
+            if (!Ipc.IsConnected || !RuntimeConfig.TranslationEnabled) return;
+            var batch = Cache.PopBatchIfReady(Environment.TickCount64, 16, 120);
+            if (batch == null || batch.Count == 0) return;
+
+            var items = new List<object>(batch.Count);
+            for (int i = 0; i < batch.Count; i++)
+            {
+                var b = batch[i];
+                items.Add(new Dictionary<string, object>
+                {
+                    ["key"] = b.Key,
+                    ["original"] = b.Original,
+                    ["masked"] = b.Mask.MaskedCore,
+                    ["componentType"] = b.ComponentType,
+                    ["sceneName"] = b.SceneName
+                });
+            }
+
+            Ipc.Send(new Dictionary<string, object>
+            {
+                ["type"] = "translate_batch",
+                ["gameId"] = RuntimeConfig.GameId,
+                ["items"] = items
+            });
+        }
+
+        private void CheckHotkeys()
+        {
+            if (!_inputResolved)
+            {
+                _inputResolved = true;
+                var inputType = Il2CppTypeLookup.Find("UnityEngine.Input");
+                var keyCodeType = Il2CppTypeLookup.Find("UnityEngine.KeyCode");
+                if (inputType != null && keyCodeType != null)
+                {
+                    _getKeyDownInt = inputType.GetMethod("GetKeyDown", new[] { keyCodeType });
+                    _getKeyInt = inputType.GetMethod("GetKey", new[] { keyCodeType });
+                }
+            }
+
+            if (_getKeyDownInt == null || _getKeyInt == null) return;
+            try
+            {
+                var keyCodeType = _getKeyDownInt.GetParameters()[0].ParameterType;
+                bool alt = (bool)_getKeyInt.Invoke(null, new[] { Enum.ToObject(keyCodeType, 308) })
+                        || (bool)_getKeyInt.Invoke(null, new[] { Enum.ToObject(keyCodeType, 307) });
+
+                if (alt && (bool)_getKeyDownInt.Invoke(null, new[] { Enum.ToObject(keyCodeType, 116) }))
+                {
+                    RuntimeConfig.TranslationEnabled = !RuntimeConfig.TranslationEnabled;
+                    TextHooks.RefreshAllTrackedDisplay();
+                }
+
+                if (alt && (bool)_getKeyDownInt.Invoke(null, new[] { Enum.ToObject(keyCodeType, 114) }))
+                {
+                    TextHooks.SweepActiveSceneTexts();
+                }
+            }
+            catch { }
+        }
+
+        internal void OnTextCaptured(string original, string translated, string componentType, string sceneName)
+        {
+            if (!Ipc.IsConnected) return;
+            Ipc.Send(new Dictionary<string, object>
+            {
+                ["type"] = "text_captured",
+                ["gameId"] = RuntimeConfig.GameId,
+                ["original"] = original,
+                ["translated"] = translated ?? "",
+                ["componentType"] = componentType,
+                ["sceneName"] = sceneName
+            });
+        }
+
+        internal Dictionary<string, object> BuildHelloMessage()
+        {
+            return new Dictionary<string, object>
+            {
+                ["type"] = "hello",
+                ["gameId"] = RuntimeConfig.GameId,
+                ["productName"] = Il2CppUnityHelper.GetAppString("productName"),
+                ["companyName"] = Il2CppUnityHelper.GetAppString("companyName"),
+                ["unityVersion"] = Il2CppUnityHelper.GetAppString("unityVersion"),
+                ["backend"] = "il2cpp",
+                ["arch"] = IntPtr.Size == 8 ? "x64" : "x86",
+                ["persistentDataPath"] = Il2CppUnityHelper.GetAppString("persistentDataPath"),
+                ["dataPath"] = Il2CppUnityHelper.GetAppString("dataPath"),
+                ["scene"] = Il2CppTextHooks.GetActiveSceneName()
+            };
+        }
+
+        internal void HandleIpcCommand(Dictionary<string, object> msg)
+        {
+            var type = msg.GetString("type", "");
+            var reqId = msg.GetString("requestId", "");
+
+            switch (type)
+            {
+                case "translation_result":
+                {
+                    var items = msg.GetList("items");
+                    if (items != null)
+                    {
+                        for (int i = 0; i < items.Count; i++)
+                        {
+                            if (items[i] is Dictionary<string, object> item)
+                            {
+                                var key = item.GetString("key", "");
+                                var translatedMasked = item.GetString("translated", "");
+                                bool isFull = item.GetBool("isFullText", false);
+                                string finalText = isFull
+                                    ? translatedMasked
+                                    : Cache.ApplyMaskedResult(key, translatedMasked);
+                                if (isFull) Cache.Set(key, finalText);
+                                if (!string.IsNullOrEmpty(finalText))
+                                    TextHooks.ApplyTranslationForKey(key, finalText);
+                            }
+                        }
+                    }
+                    break;
+                }
+                case "reload_translations":
+                {
+                    var entries = msg.GetDict("entries");
+                    if (entries != null)
+                    {
+                        Cache.BulkLoad(entries);
+                        TextHooks.RefreshAllTrackedDisplay();
+                    }
+                    if (!string.IsNullOrEmpty(reqId))
+                        Ipc.SendResponse(reqId, true, new Dictionary<string, object> { ["cachedCount"] = Cache.CachedCount });
+                    break;
+                }
+                case "set_config":
+                {
+                    RuntimeConfig.ApplyFromDict(msg);
+                    TextHooks.RefreshAllTrackedDisplay();
+                    if (!string.IsNullOrEmpty(reqId)) Ipc.SendResponse(reqId, true);
+                    break;
+                }
+                case "sweep_ui":
+                {
+                    TextHooks.SweepActiveSceneTexts();
+                    if (!string.IsNullOrEmpty(reqId))
+                        Ipc.SendResponse(reqId, true, new Dictionary<string, object> { ["hookedCount"] = TextHooks.HookedComponentCount });
+                    break;
+                }
+                case "get_game_info":
+                    Ipc.SendResponse(reqId, true, BuildHelloMessage());
+                    break;
+                case "stat_search":
+                {
+                    var items = Inspector.SearchByName(
+                        msg.GetString("query", ""),
+                        msg.GetString("preset", ""),
+                        msg.GetBool("includeUi", false),
+                        msg.GetInt("maxResults", 150));
+                    Ipc.SendResponse(reqId, true, new Dictionary<string, object>
+                    {
+                        ["totalMatches"] = items.Count,
+                        ["items"] = items
+                    });
+                    break;
+                }
+                case "stat_scan_first":
+                {
+                    var res = Inspector.FirstScan(
+                        msg.GetString("mode", "exact"),
+                        msg.GetString("value", ""),
+                        msg.GetString("valueMax", ""),
+                        msg.GetString("valueType", "all"),
+                        msg.GetBool("includeUi", false));
+                    Ipc.SendResponse(reqId, true, res);
+                    break;
+                }
+                case "stat_scan_next":
+                {
+                    var res = Inspector.NextScan(
+                        msg.GetString("mode", "changed"),
+                        msg.GetString("value", ""),
+                        msg.GetString("valueMax", ""));
+                    Ipc.SendResponse(reqId, true, res);
+                    break;
+                }
+                case "stat_scan_reset":
+                    Inspector.ResetScan();
+                    Ipc.SendResponse(reqId, true);
+                    break;
+                case "stat_refresh":
+                {
+                    var rawIds = msg.GetList("ids");
+                    var ids = new List<string>();
+                    if (rawIds != null)
+                        foreach (var r in rawIds) if (r != null) ids.Add(r.ToString());
+                    Ipc.SendResponse(reqId, true, new Dictionary<string, object> { ["items"] = Inspector.RefreshEntries(ids) });
+                    break;
+                }
+                case "stat_write":
+                {
+                    var (ok, err, updated) = Inspector.WriteValue(
+                        msg.GetString("id", ""),
+                        msg.GetString("value", ""),
+                        msg.GetBool("useSetter", true));
+                    Ipc.SendResponse(reqId, ok, updated, err);
+                    break;
+                }
+                case "stat_freeze":
+                {
+                    var (ok, err) = Inspector.SetFreeze(
+                        msg.GetString("id", ""),
+                        msg.GetString("value", ""),
+                        msg.GetBool("enabled", true),
+                        msg.GetBool("useSetter", true));
+                    Ipc.SendResponse(reqId, ok, new Dictionary<string, object> { ["frozen"] = Inspector.GetFrozenList() }, err);
+                    break;
+                }
+                case "stat_list_methods":
+                    Ipc.SendResponse(reqId, true, new Dictionary<string, object>
+                    {
+                        ["methods"] = Inspector.ListMethodsForEntry(msg.GetString("id", ""))
+                    });
+                    break;
+                case "stat_invoke_method":
+                {
+                    var (ok, ret, err) = Inspector.InvokeMethodOnEntry(
+                        msg.GetString("id", ""),
+                        msg.GetString("methodName", ""),
+                        msg.GetList("args"));
+                    Ipc.SendResponse(reqId, ok, new Dictionary<string, object> { ["returnValue"] = ret ?? "" }, err);
+                    break;
+                }
+                case "playerprefs_set":
+                {
+                    var key = msg.GetString("key", "");
+                    var vt = msg.GetString("valueType", "string").ToLowerInvariant();
+                    var valStr = msg.GetString("value", "");
+                    try
+                    {
+                        var pp = Il2CppTypeLookup.Find("UnityEngine.PlayerPrefs");
+                        if (pp == null) throw new Exception("PlayerPrefs type not found.");
+                        if (vt == "int")
+                            pp.GetMethod("SetInt")?.Invoke(null, new object[] { key, Convert.ToInt32(valStr) });
+                        else if (vt == "float")
+                            pp.GetMethod("SetFloat")?.Invoke(null, new object[] { key, Convert.ToSingle(valStr, CultureInfo.InvariantCulture) });
+                        else
+                            pp.GetMethod("SetString")?.Invoke(null, new object[] { key, valStr });
+                        pp.GetMethod("Save")?.Invoke(null, null);
+                        Ipc.SendResponse(reqId, true);
+                    }
+                    catch (Exception ex)
+                    {
+                        Ipc.SendResponse(reqId, false, null, (ex.InnerException ?? ex).Message);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}

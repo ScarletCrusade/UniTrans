@@ -1,0 +1,170 @@
+export type UnityBackend = 'mono' | 'il2cpp' | 'unknown';
+export type CpuArch = 'x64' | 'x86' | 'unknown';
+
+export type TranslationProviderId =
+  | 'google_free'
+  | 'bing_free'
+  | 'gemini'
+  | 'openai'
+  | 'claude'
+  | 'deepl'
+  | 'ollama'
+  | 'lmstudio'
+  | 'sakura';
+
+export interface UnityDetectionResult {
+  isUnity: boolean;
+  exePath: string;
+  gameDir: string;
+  dataDir: string;
+  gameName: string;
+  backend: UnityBackend;
+  arch: CpuArch;
+  unityVersion: string;
+  companyName: string;
+  productName: string;
+  estimatedSaveDir: string;
+  hasExistingBepInEx: boolean;
+  hasUniTransPlugin: boolean;
+  hasXUnityConflict: boolean;
+  notes: string[];
+}
+
+export interface GameRuntimeConfig {
+  sourceLang: string;
+  targetLang: string;
+  translateNonJapanese: boolean;
+  translationEnabled: boolean;
+  autoResizeUi: boolean;
+  forceFontOverride: boolean;
+  fontOverrideName: string;
+  fontScale: number;
+}
+
+export interface UnityGameProfile {
+  id: string;
+  name: string;
+  exePath: string;
+  gameDir: string;
+  dataDir: string;
+  backend: UnityBackend;
+  arch: CpuArch;
+  unityVersion: string;
+  companyName: string;
+  productName: string;
+  persistentDataPath: string;
+  hasExistingBepInEx: boolean;
+  hasUniTransPlugin: boolean;
+  hasXUnityConflict: boolean;
+  lastPlayed?: string;
+  addedAt: string;
+  runtimeConfig: GameRuntimeConfig;
+}
+
+export interface ProviderConfig {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  temperature: number;
+}
+
+export interface AppSettings {
+  ipcPort: number;
+  activeProvider: TranslationProviderId;
+  sourceLang: string;
+  targetLang: string;
+  batchSize: number;
+  promptPreset: 'r18_vn_vi' | 'natural_vi' | 'natural_en' | 'literal' | 'custom';
+  customPrompt: string;
+  providers: Record<TranslationProviderId, ProviderConfig>;
+}
+
+export interface TranslationEntry {
+  original: string;
+  translated: string;
+  componentType: string;
+  sceneName: string;
+  manual: boolean;
+  updatedAt: string;
+}
+
+export interface GlossaryRule {
+  id: string;
+  source: string;
+  target: string;
+  note: string;
+  enabled: boolean;
+}
+
+export interface ManagedStatItem {
+  id: string;
+  path: string;
+  rootName: string;
+  rootKind: string;
+  sceneName: string;
+  category: 'SAVE_DATA' | 'GAME_LOGIC' | 'UI_DISPLAY' | string;
+  priorityScore: number;
+  specialKind: '' | 'OBSCURED' | 'REACTIVE' | string;
+  valueType: string;
+  hasSetter: boolean;
+  isFrozen: boolean;
+  value: string;
+  previousValue: string;
+}
+
+export interface StatMethodInfo {
+  name: string;
+  returnType: string;
+  parameters: Array<{ name: string; type: string }>;
+}
+
+export interface ConnectedGameStatus {
+  gameId: string;
+  connected: boolean;
+  productName: string;
+  companyName: string;
+  unityVersion: string;
+  backend: string;
+  arch: string;
+  persistentDataPath: string;
+  scene: string;
+  cachedCount: number;
+  hookedCount: number;
+  translatedCount: number;
+  frozenCount: number;
+  translationEnabled: boolean;
+}
+
+export interface SaveFileInfo {
+  path: string;
+  relativePath: string;
+  size: number;
+  modifiedAt: string;
+  format: 'json' | 'gzip-json' | 'xml' | 'text' | 'binary';
+  editable: boolean;
+}
+
+export interface SaveBackupInfo {
+  id: string;
+  originalPath: string;
+  backupPath: string;
+  createdAt: string;
+  size: number;
+}
+
+export interface PlayerPrefEntry {
+  rawKey: string;
+  key: string;
+  regType: string;
+  valueType: 'int' | 'float' | 'string' | 'binary';
+  value: string;
+}
+
+export interface RuntimeStatusInfo {
+  monoX64Ready: boolean;
+  monoX86Ready: boolean;
+  il2cppX64Ready: boolean;
+  il2cppX86Ready: boolean;
+  monoPluginBuilt: boolean;
+  il2cppPluginBuilt: boolean;
+}

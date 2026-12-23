@@ -1,0 +1,233 @@
+using System;
+using System.Collections.Generic;
+using UniTrans.Core.Inspector;
+using UniTrans.Core.Protocol;
+using UniTrans.Core.Translation;
+using Xunit;
+
+namespace UniTrans.Tests
+{
+    // Simulated ACTk ObscuredInt struct (matching real Anti-Cheat Toolkit behavior)
+    public struct ObscuredInt
+    {
+        private int currentCryptoKey;
+        private int hiddenValue;
+        private int fakeValue;
+
+        public ObscuredInt(int value)
+        {
+            currentCryptoKey = 444444;
+            hiddenValue = value ^ currentCryptoKey;
+            fakeValue = value;
+        }
+
+        public int GetDecrypted() => hiddenValue ^ currentCryptoKey;
+
+        public static implicit operator ObscuredInt(int value) => new ObscuredInt(value);
+        public static implicit operator int(ObscuredInt value) => value.GetDecrypted();
+    }
+
+    // Simulated UniRx ReactiveProperty<T>
+    public sealed class ReactiveProperty<T>
+    {
+        private T _value;
+        public int NotifyCount { get; private set; }
+        public ReactiveProperty(T initial) => _value = initial;
+        public T Value
+        {
+            get => _value;
+            set
+            {
+                _value = value;
+                NotifyCount++;
+            }
+        }
+    }
+
+    // Simulated nested struct inside SaveData (testing struct write-back!)
+    public struct HeroineStats
+    {
+        public int affection;
+        public float lust;
+    }
+
+    public sealed class FakeSaveData
+    {
+        private int _money = 1200;
+        public int SetterCallCount { get; private set; }
+        public int Money
+        {
+            get => _money;
+            set
+            {
+                _money = value;
+                SetterCallCount++;
+            }
+        }
+
+        public ObscuredInt SecretPoints = 500;
+        public ReactiveProperty<int> Energy = new ReactiveProperty<int>(80);
+        public HeroineStats MainHeroine = new HeroineStats { affection = 25, lust = 12.5f };
+        public Dictionary<string, int> Flags = new Dictionary<string, int>
+        {
+            ["cg_unlock_01"] = 0,
+            ["koukando_yuki"] = 40
+        };
+
+        public string UnlockAllGallery()
+        {
+            Flags["cg_unlock_01"] = 1;
+            return "UNLOCKED";
+        }
+    }
+
+    public sealed class FakeRuntimeBridge : IRuntimeBridge
+    {
+        public readonly List<RootObjectDescriptor> Roots = new List<RootObjectDescriptor>();
+        public IEnumerable<RootObjectDescriptor> EnumerateRoots(bool includeUi) => Roots;
+        public bool IsAlive(object obj) => obj != null;
+        public bool IsUnityEngineType(Type type) => false;
+        public bool IsSpecialUnityObject(object obj) => false;
+        public void NotifyValueChanged(object rootInstance) { }
+    }
+
+    public class CoreEngineTests
+    {
+        [Fact]
+        public void MiniJson_RoundTrips_JapaneseAndVietnameseUtf8()
+        {
+            var payload = new Dictionary<string, object>
+            {
+                ["original"] = "おはよう、<color=#FF5588>先輩</color>！",
+                ["translated"] = "Chào buổi sáng, <color=#FF5588>tiền bối</color> đẹp trai!",
+                ["count"] = 42,
+                ["ratio"] = 1.25,
+                ["enabled"] = true
+            };
+
+            var json = MiniJson.Serialize(payload);
+            var parsed = MiniJson.DeserializeObject(json);
+
+            Assert.NotNull(parsed);
+            Assert.Equal("おはよう、<color=#FF5588>先輩</color>！", parsed.GetString("original"));
+            Assert.Equal("Chào buổi sáng, <color=#FF5588>tiền bối</color> đẹp trai!", parsed.GetString("translated"));
+            Assert.Equal(42, parsed.GetInt("count"));
+            Assert.True(parsed.GetBool("enabled"));
+        }
+
+        [Fact]
+        public void RichTextProcessor_PreservesOuterAndInlineTagsAndStripsRuby()
+        {
+            string input = "<color=#FF88AA><ruby=せんぱい>先輩</ruby>、<b>{0}円</b>ください！</color>";
+            Assert.True(RichTextProcessor.ShouldTranslate(input, "ja"));
+
+            var mask = RichTextProcessor.Mask(input);
+            Assert.Equal("<color=#FF88AA>", mask.OuterPrefix);
+            Assert.Equal("</color>", mask.OuterSuffix);
+            Assert.Contains("[[T0]]", mask.MaskedCore);
+            Assert.Contains("[[T1]]", mask.MaskedCore);
+
+            // Simulate translator adding spaces around placeholders
+            var fakeTranslated = "Tiền bối ơi, cho em [[T0]] [[T1]] Yên [[T2]] nhé!";
+            var restored = RichTextProcessor.Unmask(mask, fakeTranslated);
+
+            Assert.StartsWith("<color=#FF88AA>", restored);
+            Assert.EndsWith("</color>", restored);
+            Assert.Contains("<b>", restored);
+            Assert.Contains("{0}", restored);
+            Assert.Contains("</b>", restored);
+        }
+
+        [Fact]
+        public void TypewriterDebouncer_DelaysGrowingTextUntilStabilized()
+        {
+            var debouncer = new TypewriterDebouncer(200);
+            string captured = null;
+
+            Assert.True(debouncer.Observe(1, "こ", 1000, s => captured = s));
+            Assert.False(debouncer.Observe(1, "こん", 1050, s => captured = s));
+            Assert.False(debouncer.Observe(1, "こんにち", 1100, s => captured = s));
+            Assert.False(debouncer.Observe(1, "こんにちは", 1150, s => captured = s));
+
+            debouncer.Tick(1250);
+            Assert.Null(captured);
+
+            debouncer.Tick(1400);
+            Assert.Equal("こんにちは", captured);
+        }
+
+        [Fact]
+        public void ManagedInspector_FindsAndWrites_PropertySetter_ObscuredInt_ReactiveProperty_Struct_And_Dictionary()
+        {
+            var saveData = new FakeSaveData();
+            var bridge = new FakeRuntimeBridge();
+            bridge.Roots.Add(new RootObjectDescriptor
+            {
+                Name = "GameManager.SaveData",
+                RootKind = "DontDestroyOnLoad",
+                SceneName = "DontDestroyOnLoad",
+                Instance = saveData
+            });
+
+            var engine = new ManagedInspectorEngine(bridge);
+
+            // 1. Semantic Preset Search for Money -> edits via Property Setter!
+            var moneyHits = engine.SearchByName("money", "money", includeUi: false);
+            Assert.NotEmpty(moneyHits);
+            var moneyId = moneyHits[0]["id"].ToString();
+            Assert.Equal("SAVE_DATA", moneyHits[0]["category"]);
+
+            var (okMoney, errMoney, _) = engine.WriteValue(moneyId, "999999", useSetter: true);
+            Assert.True(okMoney, errMoney);
+            Assert.Equal(999999, saveData.Money);
+            Assert.True(saveData.SetterCallCount >= 1);
+
+            // 2. ObscuredInt (ACTk anti-cheat value!) transparent decrypt + re-encrypt write!
+            var secretHits = engine.SearchByName("SecretPoints", "", includeUi: false);
+            Assert.Single(secretHits);
+            Assert.Equal("OBSCURED", secretHits[0]["specialKind"]);
+            Assert.Equal("500", secretHits[0]["value"]);
+
+            var (okObs, errObs, _) = engine.WriteValue(secretHits[0]["id"].ToString(), "7777", useSetter: true);
+            Assert.True(okObs, errObs);
+            Assert.Equal(7777, saveData.SecretPoints.GetDecrypted());
+
+            // 3. UniRx ReactiveProperty<int> triggers subscribers!
+            var energyHits = engine.SearchByName("Energy", "stats", includeUi: false);
+            Assert.Single(energyHits);
+            Assert.Equal("REACTIVE", energyHits[0]["specialKind"]);
+
+            var (okReact, errReact, _) = engine.WriteValue(energyHits[0]["id"].ToString(), "100", useSetter: true);
+            Assert.True(okReact, errReact);
+            Assert.Equal(100, saveData.Energy.Value);
+            Assert.Equal(1, saveData.Energy.NotifyCount);
+
+            // 4. Nested value-type struct write-back (HeroineStats.lust & affection)!
+            var lustHits = engine.SearchByName("lust", "affection_lust", includeUi: false);
+            Assert.Single(lustHits);
+            var (okStruct, errStruct, _) = engine.WriteValue(lustHits[0]["id"].ToString(), "99.5", useSetter: true);
+            Assert.True(okStruct, errStruct);
+            Assert.Equal(99.5f, saveData.MainHeroine.lust);
+
+            // 5. Dictionary<string, int> editing!
+            var dictHits = engine.SearchByName("koukando_yuki", "affection_lust", includeUi: false);
+            Assert.Single(dictHits);
+            var (okDict, errDict, _) = engine.WriteValue(dictHits[0]["id"].ToString(), "100", useSetter: true);
+            Assert.True(okDict, errDict);
+            Assert.Equal(100, saveData.Flags["koukando_yuki"]);
+
+            // 6. Value-Diff Scan (FirstScan -> Increase -> NextScan)
+            var first = engine.FirstScan("exact", "25", "", "int", includeUi: false);
+            Assert.True((int)first["totalMatches"] >= 1);
+            saveData.MainHeroine.affection = 30;
+            var next = engine.NextScan("increased_by", "5", "");
+            Assert.Equal(1, (int)next["totalMatches"]);
+
+            // 7. Method Invoker (UnlockAllGallery)
+            var (okInvoke, ret, errInvoke) = engine.InvokeMethodOnEntry(moneyId, "UnlockAllGallery", new List<object>());
+            Assert.True(okInvoke, errInvoke);
+            Assert.Equal("UNLOCKED", ret);
+            Assert.Equal(1, saveData.Flags["cg_unlock_01"]);
+        }
+    }
+}

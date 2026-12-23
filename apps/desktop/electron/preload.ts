@@ -1,0 +1,88 @@
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+
+const api = {
+  getPathForFile: (file: File): string => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return (file as any).path || '';
+    }
+  },
+
+  // Library & Detection
+  listGames: () => ipcRenderer.invoke('games:list'),
+  pickExe: () => ipcRenderer.invoke('games:pick-exe'),
+  detectGame: (exePath: string) => ipcRenderer.invoke('games:detect', exePath),
+  addGame: (exePath: string) => ipcRenderer.invoke('games:add', exePath),
+  updateGame: (profile: any) => ipcRenderer.invoke('games:update', profile),
+  removeGame: (gameId: string) => ipcRenderer.invoke('games:remove', gameId),
+  openFolder: (dirPath: string) => ipcRenderer.invoke('games:open-folder', dirPath),
+
+  // Runtime & Launch
+  getRuntimeStatus: () => ipcRenderer.invoke('runtime:status'),
+  downloadRuntime: (backend: 'mono' | 'il2cpp', arch: 'x64' | 'x86') =>
+    ipcRenderer.invoke('runtime:download', backend, arch),
+  importRuntimeZip: (backend: 'mono' | 'il2cpp', arch: 'x64' | 'x86') =>
+    ipcRenderer.invoke('runtime:import-zip', backend, arch),
+  deployAndLaunch: (gameId: string) => ipcRenderer.invoke('games:deploy-and-launch', gameId),
+  cleanUnhook: (gameId: string) => ipcRenderer.invoke('games:clean-unhook', gameId),
+
+  // Live Bridge
+  getConnectedGames: () => ipcRenderer.invoke('bridge:connected-games'),
+  sweepUi: (gameId: string) => ipcRenderer.invoke('bridge:sweep-ui', gameId),
+
+  // Translations & Glossary
+  listTranslations: (gameId: string) => ipcRenderer.invoke('translations:list', gameId),
+  updateTranslation: (gameId: string, original: string, translated: string) =>
+    ipcRenderer.invoke('translations:update', gameId, original, translated),
+  retranslateItems: (gameId: string, originals: string[]) =>
+    ipcRenderer.invoke('translations:retranslate-items', gameId, originals),
+  exportMToolJson: (gameId: string) => ipcRenderer.invoke('translations:export-mtool', gameId),
+  importTranslationFile: (gameId: string) => ipcRenderer.invoke('translations:import-file', gameId),
+  getGlossary: (gameId: string) => ipcRenderer.invoke('glossary:get', gameId),
+  saveGlossary: (gameId: string, rules: any[]) => ipcRenderer.invoke('glossary:save', gameId, rules),
+
+  // Managed Stat Scanner & Editor
+  searchStats: (gameId: string, params: any) => ipcRenderer.invoke('stats:search', gameId, params),
+  firstScanStats: (gameId: string, params: any) => ipcRenderer.invoke('stats:scan-first', gameId, params),
+  nextScanStats: (gameId: string, params: any) => ipcRenderer.invoke('stats:scan-next', gameId, params),
+  resetScanStats: (gameId: string) => ipcRenderer.invoke('stats:scan-reset', gameId),
+  refreshStats: (gameId: string, ids: string[]) => ipcRenderer.invoke('stats:refresh', gameId, ids),
+  writeStat: (gameId: string, id: string, value: string, useSetter: boolean) =>
+    ipcRenderer.invoke('stats:write', gameId, id, value, useSetter),
+  freezeStat: (gameId: string, id: string, value: string, enabled: boolean, useSetter: boolean) =>
+    ipcRenderer.invoke('stats:freeze', gameId, id, value, enabled, useSetter),
+  listStatMethods: (gameId: string, id: string) => ipcRenderer.invoke('stats:list-methods', gameId, id),
+  invokeStatMethod: (gameId: string, id: string, methodName: string, args: string[]) =>
+    ipcRenderer.invoke('stats:invoke-method', gameId, id, methodName, args),
+  getStatBookmarks: (gameId: string) => ipcRenderer.invoke('stats:bookmarks-get', gameId),
+  saveStatBookmarks: (gameId: string, list: any[]) => ipcRenderer.invoke('stats:bookmarks-save', gameId, list),
+
+  // Save Inspector & PlayerPrefs
+  listSaveFiles: (gameId: string) => ipcRenderer.invoke('saves:list', gameId),
+  readSaveFile: (filePath: string) => ipcRenderer.invoke('saves:read', filePath),
+  writeSaveFile: (gameId: string, filePath: string, content: string, format: string) =>
+    ipcRenderer.invoke('saves:write', gameId, filePath, content, format),
+  listSaveBackups: (gameId: string) => ipcRenderer.invoke('saves:backups', gameId),
+  restoreSaveBackup: (gameId: string, backupId: string) =>
+    ipcRenderer.invoke('saves:restore', gameId, backupId),
+  listPlayerPrefs: (gameId: string) => ipcRenderer.invoke('playerprefs:list', gameId),
+  setPlayerPref: (gameId: string, key: string, valueType: 'int' | 'float' | 'string', value: string) =>
+    ipcRenderer.invoke('playerprefs:set', gameId, key, valueType, value),
+
+  // Settings
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  saveSettings: (next: any) => ipcRenderer.invoke('settings:save', next),
+  testProvider: (provider: string, settings: any) => ipcRenderer.invoke('settings:test-provider', provider, settings),
+
+  // Events
+  onEvent: (channel: string, listener: (payload: any) => void) => {
+    const wrapped = (_ev: Electron.IpcRendererEvent, data: any) => listener(data);
+    ipcRenderer.on(channel, wrapped);
+    return () => ipcRenderer.removeListener(channel, wrapped);
+  },
+};
+
+contextBridge.exposeInMainWorld('unitrans', api);
+
+export type UniTransApi = typeof api;

@@ -1,0 +1,299 @@
+import fs from 'fs';
+import path from 'path';
+import zlib from 'zlib';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { PlayerPrefEntry, SaveBackupInfo, SaveFileInfo } from '../../shared/types';
+import { ProfileStore } from './profileStore';
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Computes Unity's exact Windows PlayerPrefs DJB2 hash suffix (`_h<uint32>`).
+ */
+export function computeUnityPlayerPrefsHash(key: string): number {
+  const bytes = Buffer.from(key, 'utf-8');
+  let hash = 5381 >>> 0;
+  for (let i = 0; i < bytes.length; i++) {
+    hash = (((hash << 5) + hash) ^ bytes[i]) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+export function stripUnityPrefHash(rawKey: string): string {
+  const match = rawKey.match(/^(.*)_h(\d+)$/);
+  return match ? match[1] : rawKey;
+}
+
+export class SaveInspectorService {
+  constructor(private readonly store: ProfileStore) {}
+
+  public listSaveFiles(gameDir: string, persistentDataPath: string): SaveFileInfo[] {
+    const roots: string[] = [];
+    if (persistentDataPath && fs.existsSync(persistentDataPath)) {
+      roots.push(persistentDataPath);
+    }
+    const localSaveCandidates = ['Save', 'SaveData', 'Saves', 'UserData', 'save', 'savedata'];
+    for (const folder of localSaveCandidates) {
+      const p = path.join(gameDir, folder);
+      if (fs.existsSync(p) && !roots.includes(p)) roots.push(p);
+    }
+
+    const found: SaveFileInfo[] = [];
+    for (const root of roots) {
+      this.walkSaveDir(root, root, found, 0);
+    }
+    found.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
+    return found;
+  }
+
+  private walkSaveDir(root: string, dir: string, out: SaveFileInfo[], depth: number): void {
+    if (depth > 3 || out.length > 200) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name.toLowerCase().includes('crash') || entry.name === 'Unity') continue;
+        this.walkSaveDir(root, full, out, depth + 1);
+      } else if (entry.isFile()) {
+        if (entry.name.endsWith('.log') || entry.name.endsWith('.txt') && entry.name.toLowerCase() === 'player.log')
+          continue;
+        try {
+          const stat = fs.statSync(full);
+          if (stat.size > 15 * 1024 * 1024) continue; // skip >15MB blobs
+          const format = this.detectSaveFormat(full);
+          out.push({
+            path: full,
+            relativePath: path.relative(root, full),
+            size: stat.size,
+            modifiedAt: stat.mtime.toISOString(),
+            format,
+            editable: format !== 'binary',
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  public detectSaveFormat(filePath: string): SaveFileInfo['format'] {
+    try {
+      const fd = fs.openSync(filePath, 'r');
+      const buf = Buffer.alloc(64);
+      const n = fs.readSync(fd, buf, 0, 64, 0);
+      fs.closeSync(fd);
+      if (n === 0) return 'text';
+
+      // GZip magic bytes 1F 8B (commonly used by Easy Save 3 / compressed JSON saves!)
+      if (n >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+        try {
+          const decompressed = zlib.gunzipSync(fs.readFileSync(filePath)).toString('utf-8').trim();
+          if (decompressed.startsWith('{') || decompressed.startsWith('[')) return 'gzip-json';
+        } catch {
+          return 'binary';
+        }
+      }
+
+      // Check UTF-8 text readability
+      const preview = buf.toString('utf-8', 0, n).replace(/^\uFEFF/, '').trim();
+      if (preview.startsWith('{') || preview.startsWith('[')) return 'json';
+      if (preview.startsWith('<?xml') || preview.startsWith('<')) return 'xml';
+
+      // Detect binary null bytes
+      let nonPrintable = 0;
+      for (let i = 0; i < n; i++) {
+        if (buf[i] === 0 || (buf[i] < 9 && buf[i] !== 0)) nonPrintable++;
+      }
+      return nonPrintable > 3 ? 'binary' : 'text';
+    } catch {
+      return 'binary';
+    }
+  }
+
+  public readSaveFile(filePath: string): { format: SaveFileInfo['format']; content: string } {
+    const format = this.detectSaveFormat(filePath);
+    const raw = fs.readFileSync(filePath);
+    if (format === 'gzip-json') {
+      const text = zlib.gunzipSync(raw).toString('utf-8');
+      try {
+        return { format, content: JSON.stringify(JSON.parse(text), null, 2) };
+      } catch {
+        return { format, content: text };
+      }
+    }
+    if (format === 'json') {
+      const text = raw.toString('utf-8').replace(/^\uFEFF/, '');
+      try {
+        return { format, content: JSON.stringify(JSON.parse(text), null, 2) };
+      } catch {
+        return { format, content: text };
+      }
+    }
+    if (format === 'xml' || format === 'text') {
+      return { format, content: raw.toString('utf-8') };
+    }
+    // Hex + ASCII preview for binary saves
+    return {
+      format: 'binary',
+      content: raw.slice(0, 4096).toString('hex').match(/.{1,32}/g)?.join('\n') || '',
+    };
+  }
+
+  public writeSaveFileWithBackup(
+    gameId: string,
+    filePath: string,
+    content: string,
+    format: SaveFileInfo['format']
+  ): SaveBackupInfo {
+    const backup = this.createBackup(gameId, filePath);
+
+    if (format === 'json') {
+      // Validate JSON syntax before overwriting!
+      JSON.parse(content);
+      fs.writeFileSync(filePath, content, 'utf-8');
+    } else if (format === 'gzip-json') {
+      JSON.parse(content);
+      const gz = zlib.gzipSync(Buffer.from(content, 'utf-8'));
+      fs.writeFileSync(filePath, gz);
+    } else {
+      fs.writeFileSync(filePath, content, 'utf-8');
+    }
+
+    return backup;
+  }
+
+  public createBackup(gameId: string, filePath: string): SaveBackupInfo {
+    const backupDir = path.join(this.store.getGameProfileDir(gameId), 'save_backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    const base = path.basename(filePath);
+    const backupPath = path.join(backupDir, `${ts}__${base}`);
+    fs.copyFileSync(filePath, backupPath);
+
+    const metaPath = path.join(backupDir, 'index.json');
+    const index: SaveBackupInfo[] = fs.existsSync(metaPath)
+      ? JSON.parse(fs.readFileSync(metaPath, 'utf-8'))
+      : [];
+
+    const info: SaveBackupInfo = {
+      id: `${ts}_${base}`,
+      originalPath: filePath,
+      backupPath,
+      createdAt: new Date().toISOString(),
+      size: fs.statSync(backupPath).size,
+    };
+    index.unshift(info);
+    fs.writeFileSync(metaPath, JSON.stringify(index.slice(0, 50), null, 2), 'utf-8');
+    return info;
+  }
+
+  public listBackups(gameId: string): SaveBackupInfo[] {
+    const metaPath = path.join(this.store.getGameProfileDir(gameId), 'save_backups', 'index.json');
+    if (!fs.existsSync(metaPath)) return [];
+    try {
+      return JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+    } catch {
+      return [];
+    }
+  }
+
+  public restoreBackup(gameId: string, backupId: string): boolean {
+    const backups = this.listBackups(gameId);
+    const target = backups.find((b) => b.id === backupId);
+    if (!target || !fs.existsSync(target.backupPath)) return false;
+    fs.copyFileSync(target.backupPath, target.originalPath);
+    return true;
+  }
+
+  // =========================================================================
+  // WINDOWS REGISTRY UNITY PlayerPrefs INSPECTOR & EDITOR
+  // =========================================================================
+  public async readPlayerPrefs(companyName: string, productName: string): Promise<PlayerPrefEntry[]> {
+    if (!companyName || !productName || process.platform !== 'win32') return [];
+    const regPath = `HKCU\\Software\\${companyName}\\${productName}`;
+    try {
+      const { stdout } = await execFileAsync('reg', ['query', regPath], { windowsHide: true });
+      const entries: PlayerPrefEntry[] = [];
+      const lines = stdout.split(/\r?\n/);
+
+      for (const line of lines) {
+        const m = line.match(/^\s+(.+?)\s+(REG_DWORD|REG_QWORD|REG_BINARY|REG_SZ)\s+(.*)$/);
+        if (!m) continue;
+        const rawKey = m[1].trim();
+        const regType = m[2].trim();
+        const rawVal = m[3].trim();
+        const key = stripUnityPrefHash(rawKey);
+
+        if (regType === 'REG_DWORD') {
+          const intVal = parseInt(rawVal, 16) | 0;
+          entries.push({ rawKey, key, regType, valueType: 'int', value: String(intVal) });
+        } else if (regType === 'REG_QWORD') {
+          // Unity stores PlayerPrefs float as IEEE-754 double bits inside REG_QWORD!
+          const hex = rawVal.replace(/^0x/i, '').padStart(16, '0');
+          const buf = Buffer.from(hex, 'hex');
+          // Swap endianness from big-endian hex string to little-endian IEEE double
+          buf.reverse();
+          const floatVal = buf.readDoubleLE(0);
+          entries.push({
+            rawKey,
+            key,
+            regType,
+            valueType: 'float',
+            value: Number.isFinite(floatVal) ? String(Number(floatVal.toPrecision(7))) : rawVal,
+          });
+        } else if (regType === 'REG_BINARY') {
+          const buf = Buffer.from(rawVal, 'hex');
+          const clean = buf.length > 0 && buf[buf.length - 1] === 0 ? buf.subarray(0, -1) : buf;
+          entries.push({ rawKey, key, regType, valueType: 'string', value: clean.toString('utf-8') });
+        } else {
+          entries.push({ rawKey, key, regType, valueType: 'string', value: rawVal });
+        }
+      }
+      return entries;
+    } catch {
+      return [];
+    }
+  }
+
+  public async writePlayerPrefOffline(
+    companyName: string,
+    productName: string,
+    key: string,
+    valueType: 'int' | 'float' | 'string',
+    value: string
+  ): Promise<void> {
+    if (!companyName || !productName || process.platform !== 'win32') {
+      throw new Error('Thiếu CompanyName/ProductName hoặc không phải Windows.');
+    }
+    const regPath = `HKCU\\Software\\${companyName}\\${productName}`;
+    const fullName = `${key}_h${computeUnityPlayerPrefsHash(key)}`;
+
+    if (valueType === 'int') {
+      const intVal = parseInt(value, 10) || 0;
+      await execFileAsync('reg', ['add', regPath, '/v', fullName, '/t', 'REG_DWORD', '/d', String(intVal), '/f'], {
+        windowsHide: true,
+      });
+    } else if (valueType === 'float') {
+      const buf = Buffer.alloc(8);
+      buf.writeDoubleLE(parseFloat(value) || 0, 0);
+      const qwordHex = '0x' + Buffer.from(buf).reverse().toString('hex');
+      await execFileAsync('reg', ['add', regPath, '/v', fullName, '/t', 'REG_QWORD', '/d', qwordHex, '/f'], {
+        windowsHide: true,
+      });
+    } else {
+      const utf8WithNull = Buffer.concat([Buffer.from(value, 'utf-8'), Buffer.from([0])]);
+      await execFileAsync(
+        'reg',
+        ['add', regPath, '/v', fullName, '/t', 'REG_BINARY', '/d', utf8WithNull.toString('hex'), '/f'],
+        { windowsHide: true }
+      );
+    }
+  }
+}

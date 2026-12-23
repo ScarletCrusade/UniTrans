@@ -1,0 +1,223 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import zlib from 'zlib';
+import net from 'net';
+import { detectUnityGame } from '../electron/services/unityDetector';
+import {
+  applyPreGlossary,
+  exportMToolManualTransJson,
+  importExternalTranslations,
+  parseLlmBatchResponse,
+  restorePostGlossary,
+  TranslationHub,
+} from '../electron/services/translationHub';
+import {
+  computeUnityPlayerPrefsHash,
+  SaveInspectorService,
+  stripUnityPrefHash,
+} from '../electron/services/saveInspector';
+import { ProfileStore } from '../electron/services/profileStore';
+import { BridgeServer } from '../electron/services/bridgeServer';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(d);
+  return d;
+}
+
+function writeMinimalPe(filePath: string, arch: 'x64' | 'x86'): void {
+  const buf = Buffer.alloc(128, 0);
+  buf.writeUInt16LE(0x5a4d, 0); // "MZ"
+  buf.writeUInt32LE(64, 60); // e_lfanew = 64
+  buf.write('PE\0\0', 64, 'ascii');
+  buf.writeUInt16LE(arch === 'x64' ? 0x8664 : 0x014c, 68);
+  fs.writeFileSync(filePath, buf);
+}
+
+afterEach(() => {
+  while (tempDirs.length) {
+    const dir = tempDirs.pop()!;
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+});
+
+describe('Unity Game Detector (Mono, IL2CPP, PE Arch, Version, Conflict)', () => {
+  it('detects Unity Mono x64 game, Unity version, app.info, and XUnity conflict', () => {
+    const dir = makeTempDir('unitrans-mono-');
+    const exe = path.join(dir, 'SampleVN.exe');
+    const dataDir = path.join(dir, 'SampleVN_Data');
+    fs.mkdirSync(path.join(dataDir, 'Managed'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'BepInEx', 'plugins', 'XUnity.AutoTranslator'), { recursive: true });
+    writeMinimalPe(exe, 'x64');
+    fs.writeFileSync(path.join(dir, 'UnityPlayer.dll'), 'stub');
+    fs.writeFileSync(path.join(dataDir, 'globalgamemanagers'), '\x00\x002021.3.28f1\x00');
+    fs.writeFileSync(path.join(dataDir, 'app.info'), 'CircleSakura\nSampleVN\n');
+
+    const res = detectUnityGame(exe);
+    expect(res.isUnity).toBe(true);
+    expect(res.backend).toBe('mono');
+    expect(res.arch).toBe('x64');
+    expect(res.unityVersion).toBe('2021.3.28f1');
+    expect(res.companyName).toBe('CircleSakura');
+    expect(res.productName).toBe('SampleVN');
+    expect(res.hasExistingBepInEx).toBe(true);
+    expect(res.hasXUnityConflict).toBe(true);
+  });
+
+  it('detects Unity IL2CPP x86 game via GameAssembly.dll', () => {
+    const dir = makeTempDir('unitrans-il2cpp-');
+    const exe = path.join(dir, 'NewRpg.exe');
+    const dataDir = path.join(dir, 'NewRpg_Data');
+    fs.mkdirSync(path.join(dataDir, 'il2cpp_data', 'Metadata'), { recursive: true });
+    writeMinimalPe(exe, 'x86');
+    fs.writeFileSync(path.join(dir, 'GameAssembly.dll'), 'stub');
+    fs.writeFileSync(path.join(dataDir, 'globalgamemanagers'), 'header 2022.3.40f1 footer');
+
+    const res = detectUnityGame(exe);
+    expect(res.isUnity).toBe(true);
+    expect(res.backend).toBe('il2cpp');
+    expect(res.arch).toBe('x86');
+    expect(res.unityVersion).toBe('2022.3.40f1');
+  });
+});
+
+describe('Translation Hub Helpers (Glossary, LLM JSON Parser, MTool Import/Export)', () => {
+  it('enforces glossary pre-masking and post-restoration cleanly', () => {
+    const rules = [
+      { id: '1', source: '先輩', target: 'Tiền bối', note: '', enabled: true },
+      { id: '2', source: '結衣', target: 'Yui', note: '', enabled: true },
+    ];
+    const pre = applyPreGlossary('先輩、結衣は嬉しいです！', rules);
+    expect(pre.text).toContain('[[G');
+    const restored = restorePostGlossary('[[ G0 ]], [[G1]] rất vui!', pre.replacements);
+    expect(restored).toBe('Tiền bối, Yui rất vui!');
+  });
+
+  it('parses fenced LLM JSON batch responses reliably', () => {
+    const items = [
+      { key: 'a', original: 'セーブ', masked: 'セーブ' },
+      { key: 'b', original: 'ロード', masked: 'ロード' },
+    ];
+    const llmRaw = '```json\n{\n  "0": "Lưu game",\n  "1": "Tải game"\n}\n```';
+    const parsed = parseLlmBatchResponse(llmRaw, items);
+    expect(parsed).toEqual([
+      { key: 'a', translated: 'Lưu game' },
+      { key: 'b', translated: 'Tải game' },
+    ]);
+  });
+
+  it('exports and imports MTool ManualTransFile.json and XUnity .txt', () => {
+    const exported = exportMToolManualTransJson({
+      設定: {
+        original: '設定',
+        translated: 'Cài đặt',
+        componentType: 'TMP',
+        sceneName: 'Title',
+        manual: true,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    expect(JSON.parse(exported)).toEqual({ 設定: 'Cài đặt' });
+
+    const fromMTool = importExternalTranslations(exported, 'ManualTransFile.json');
+    expect(fromMTool['設定'].translated).toBe('Cài đặt');
+
+    const fromXUnity = importExternalTranslations('戻る=Quay lại\n開始=Bắt đầu', '_AutoGeneratedTranslations.txt');
+    expect(fromXUnity['戻る'].translated).toBe('Quay lại');
+    expect(fromXUnity['開始'].translated).toBe('Bắt đầu');
+  });
+});
+
+describe('Save Inspector & Unity PlayerPrefs Utilities', () => {
+  it('computes and strips Unity DJB2 PlayerPrefs hash suffix accurately', () => {
+    const hash = computeUnityPlayerPrefsHash('Screenmanager Is Fullscreen mode');
+    expect(hash).toBeGreaterThan(0);
+    expect(stripUnityPrefHash(`Money_h${computeUnityPlayerPrefsHash('Money')}`)).toBe('Money');
+  });
+
+  it('edits GZip-JSON (Easy Save 3) save files with automatic backup and restore', () => {
+    const dataDir = makeTempDir('unitrans-data-');
+    const saveDir = makeTempDir('unitrans-save-');
+    const store = new ProfileStore(dataDir);
+    const inspector = new SaveInspectorService(store);
+
+    const saveFile = path.join(saveDir, 'SaveFile.es3');
+    const origObj = { money: { value: 500 }, affection: { value: 10 } };
+    fs.writeFileSync(saveFile, zlib.gzipSync(Buffer.from(JSON.stringify(origObj), 'utf-8')));
+
+    const read1 = inspector.readSaveFile(saveFile);
+    expect(read1.format).toBe('gzip-json');
+    expect(JSON.parse(read1.content).money.value).toBe(500);
+
+    const edited = JSON.stringify({ money: { value: 999999 }, affection: { value: 100 } }, null, 2);
+    const backup = inspector.writeSaveFileWithBackup('game1', saveFile, edited, 'gzip-json');
+    expect(fs.existsSync(backup.backupPath)).toBe(true);
+
+    const read2 = inspector.readSaveFile(saveFile);
+    expect(JSON.parse(read2.content).money.value).toBe(999999);
+
+    expect(inspector.restoreBackup('game1', backup.id)).toBe(true);
+    const read3 = inspector.readSaveFile(saveFile);
+    expect(JSON.parse(read3.content).money.value).toBe(500);
+  });
+});
+
+describe('BridgeServer Loopback TCP NDJSON IPC', () => {
+  it('completes handshake and bidirectional RPC with simulated Unity plugin', async () => {
+    const dataDir = makeTempDir('unitrans-bridge-');
+    const store = new ProfileStore(dataDir);
+    const hub = new TranslationHub();
+    const bridge = new BridgeServer(store, hub);
+
+    const port = 39600 + Math.floor(Math.random() * 300);
+    await bridge.start(port);
+
+    const client = net.createConnection({ host: '127.0.0.1', port });
+    try {
+      await new Promise<void>((resolve) => client.once('connect', resolve));
+
+      const connectedPromise = new Promise<any>((resolve) => bridge.once('game-connected', resolve));
+      client.write(
+        JSON.stringify({
+          type: 'hello',
+          gameId: 'testgame',
+          productName: 'TestUnityVN',
+          backend: 'mono',
+          arch: 'x64',
+        }) + '\n'
+      );
+
+      const status = await connectedPromise;
+      expect(status.productName).toBe('TestUnityVN');
+
+      // Respond to stat_write RPC from simulated plugin
+      client.on('data', (chunk) => {
+        const msg = JSON.parse(chunk.toString('utf-8').trim());
+        if (msg.type === 'stat_write') {
+          client.write(
+            JSON.stringify({
+              type: 'response',
+              requestId: msg.requestId,
+              ok: true,
+              data: { id: msg.id, value: msg.value },
+            }) + '\n'
+          );
+        }
+      });
+
+      const rpcRes = await bridge.sendRpc('testgame', { type: 'stat_write', id: 'e_1', value: '99999' });
+      expect(rpcRes.value).toBe('99999');
+    } finally {
+      client.destroy();
+      bridge.stop();
+    }
+  });
+});

@@ -1,0 +1,18 @@
+{
+  "name": "unitrans-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "UniTrans Studio — All-in-one Unity Translation & Deep Managed Stat/Save Editor (Mono & IL2CPP)",
+  "scripts": {
+    "dev": "npm --prefix apps/desktop run dev",
+    "dev:web": "npm --prefix apps/desktop run dev:web",
+    "build:desktop": "npm --prefix apps/desktop run build",
+    "dist:exe": "npm --prefix apps/desktop run dist:exe",
+    "build:plugins": "dotnet build plugins/UniTrans.sln -c Release",
+    "build": "npm run build:plugins && npm run build:desktop",
+    "test:plugins": "dotnet test plugins/UniTrans.sln -c Release",
+    "test:desktop": "npm --prefix apps/desktop run test",
+    "test": "npm run test:plugins && npm run test:desktop",
+    "start": "npm --prefix apps/desktop run start"
+  }
+}

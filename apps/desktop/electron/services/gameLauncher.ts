@@ -1,0 +1,264 @@
+import fs from 'fs';
+import path from 'path';
+import { spawn } from 'child_process';
+import AdmZip from 'adm-zip';
+import { RuntimeStatusInfo, UnityBackend, CpuArch, UnityGameProfile } from '../../shared/types';
+import { ProfileStore } from './profileStore';
+
+interface ManifestRecord {
+  installedAt: string;
+  backend: UnityBackend;
+  arch: CpuArch;
+  installedBepInEx: boolean;
+  addedPaths: string[];
+}
+
+// Official BepInEx release download URLs
+const BEPINEX_MONO_URLS: Record<'x64' | 'x86', string> = {
+  x64: 'https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip',
+  x86: 'https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x86_5.4.23.2.zip',
+};
+
+const BEPINEX_IL2CPP_URLS: Record<'x64' | 'x86', string> = {
+  x64: 'https://builds.bepinex.dev/projects/bepinex_be/725/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.725%2Be1974e2.zip',
+  x86: 'https://builds.bepinex.dev/projects/bepinex_be/725/BepInEx-Unity.IL2CPP-win-x86-6.0.0-be.725%2Be1974e2.zip',
+};
+
+/**
+ * Handles BepInEx 5 (Mono) & BepInEx 6 (IL2CPP) runtime cache, non-destructive plugin deployment,
+ * unitrans_runtime.json generation, clean uninstall/unhook, and game launching.
+ */
+export class GameLauncherService {
+  private readonly runtimesDir: string;
+  private readonly repoRoot: string;
+  private readonly packagedPluginsDir?: string;
+
+  constructor(private readonly store: ProfileStore, repoRoot: string, packagedPluginsDir?: string) {
+    this.repoRoot = path.resolve(repoRoot);
+    this.packagedPluginsDir = packagedPluginsDir;
+    this.runtimesDir = path.join(this.store.baseDataDir, 'runtimes');
+    fs.mkdirSync(this.runtimesDir, { recursive: true });
+  }
+
+  public getRuntimeZipPath(backend: 'mono' | 'il2cpp', arch: 'x64' | 'x86'): string {
+    return path.join(this.runtimesDir, `bepinex-${backend}-${arch}.zip`);
+  }
+
+  public getCompiledPluginDir(backend: 'mono' | 'il2cpp'): string {
+    if (this.packagedPluginsDir) {
+      const packaged = path.join(this.packagedPluginsDir, backend);
+      if (fs.existsSync(packaged)) return packaged;
+    }
+    if (backend === 'mono') {
+      return path.join(this.repoRoot, 'plugins', 'UniTrans.Mono', 'bin', 'Release', 'netstandard2.0');
+    }
+    return path.join(this.repoRoot, 'plugins', 'UniTrans.IL2CPP', 'bin', 'Release', 'net6.0');
+  }
+
+  public getRuntimeStatus(): RuntimeStatusInfo {
+    const monoDll = path.join(this.getCompiledPluginDir('mono'), 'UniTrans.Mono.dll');
+    const il2cppDll = path.join(this.getCompiledPluginDir('il2cpp'), 'UniTrans.IL2CPP.dll');
+    return {
+      monoX64Ready: fs.existsSync(this.getRuntimeZipPath('mono', 'x64')),
+      monoX86Ready: fs.existsSync(this.getRuntimeZipPath('mono', 'x86')),
+      il2cppX64Ready: fs.existsSync(this.getRuntimeZipPath('il2cpp', 'x64')),
+      il2cppX86Ready: fs.existsSync(this.getRuntimeZipPath('il2cpp', 'x86')),
+      monoPluginBuilt: fs.existsSync(monoDll),
+      il2cppPluginBuilt: fs.existsSync(il2cppDll),
+    };
+  }
+
+  public async downloadBepInExRuntime(
+    backend: 'mono' | 'il2cpp',
+    arch: 'x64' | 'x86',
+    onProgress?: (msg: string) => void
+  ): Promise<string> {
+    const dest = this.getRuntimeZipPath(backend, arch);
+    const url = backend === 'mono' ? BEPINEX_MONO_URLS[arch] : BEPINEX_IL2CPP_URLS[arch];
+    onProgress?.(`Đang tải BepInEx (${backend.toUpperCase()} ${arch}) từ ${url}...`);
+
+    const resp = await fetch(url, { redirect: 'follow' });
+    if (!resp.ok) {
+      throw new Error(`Không thể tải BepInEx runtime (${resp.status}). Bạn có thể tải thủ công và dùng nút "Nhập file ZIP BepInEx".`);
+    }
+    const buf = Buffer.from(await resp.arrayBuffer());
+    fs.writeFileSync(dest, buf);
+    onProgress?.(`Đã lưu runtime cache: ${path.basename(dest)} (${(buf.length / 1024 / 1024).toFixed(1)} MB)`);
+    return dest;
+  }
+
+  public importLocalRuntimeZip(backend: 'mono' | 'il2cpp', arch: 'x64' | 'x86', sourceZip: string): string {
+    const dest = this.getRuntimeZipPath(backend, arch);
+    fs.copyFileSync(sourceZip, dest);
+    return dest;
+  }
+
+  /**
+   * Non-destructively installs BepInEx (if not already present) + UniTrans plugin DLLs + runtime config
+   * into the target game directory, recording a clean uninstall manifest.
+   */
+  public async prepareAndDeploy(
+    game: UnityGameProfile,
+    onProgress?: (msg: string) => void
+  ): Promise<{ deployedDll: string }> {
+    const backend: 'mono' | 'il2cpp' = game.backend === 'il2cpp' ? 'il2cpp' : 'mono';
+    const arch: 'x64' | 'x86' = game.arch === 'x86' ? 'x86' : 'x64';
+    const gameDir = game.gameDir;
+    const manifestPath = path.join(gameDir, 'unitrans_manifest.json');
+
+    const addedPaths: string[] = [];
+    let installedBepInEx = false;
+
+    const bepInExDir = path.join(gameDir, 'BepInEx');
+    if (!fs.existsSync(bepInExDir)) {
+      let zipPath = this.getRuntimeZipPath(backend, arch);
+      if (!fs.existsSync(zipPath)) {
+        zipPath = await this.downloadBepInExRuntime(backend, arch, onProgress);
+      }
+
+      onProgress?.(`Đang giải nén BepInEx ${backend.toUpperCase()} (${arch}) vào thư mục game...`);
+      const zip = new AdmZip(zipPath);
+      for (const entry of zip.getEntries()) {
+        const outPath = path.join(gameDir, entry.entryName);
+        if (!fs.existsSync(outPath)) {
+          addedPaths.push(entry.entryName);
+        }
+      }
+      zip.extractAllTo(gameDir, true);
+      installedBepInEx = true;
+    } else {
+      onProgress?.('Phát hiện BepInEx có sẵn trong game — giữ nguyên mods cũ và chỉ chèn UniTrans Plugin.');
+    }
+
+    // Copy compiled UniTrans plugin DLLs
+    const srcPluginDir = this.getCompiledPluginDir(backend);
+    const pluginDllName = backend === 'mono' ? 'UniTrans.Mono.dll' : 'UniTrans.IL2CPP.dll';
+    const srcMainDll = path.join(srcPluginDir, pluginDllName);
+    const srcCoreDll = path.join(srcPluginDir, 'UniTrans.Core.dll');
+
+    if (!fs.existsSync(srcMainDll) || !fs.existsSync(srcCoreDll)) {
+      throw new Error(
+        `Chưa tìm thấy ${pluginDllName} đã biên dịch tại ${srcPluginDir}. Hãy chạy lệnh "npm run build:plugins" trước.`
+      );
+    }
+
+    const targetPluginDir = path.join(bepInExDir, 'plugins', 'UniTrans');
+    fs.mkdirSync(targetPluginDir, { recursive: true });
+
+    fs.copyFileSync(srcMainDll, path.join(targetPluginDir, pluginDllName));
+    fs.copyFileSync(srcCoreDll, path.join(targetPluginDir, 'UniTrans.Core.dll'));
+
+    // Write live runtime config linking Unity game -> Desktop App IPC port & offline cache
+    const settings = this.store.getSettings();
+    const runtimeCfg = {
+      gameId: game.id,
+      ipcHost: '127.0.0.1',
+      ipcPort: settings.ipcPort || 39555,
+      sourceLang: game.runtimeConfig.sourceLang || settings.sourceLang || 'ja',
+      targetLang: game.runtimeConfig.targetLang || settings.targetLang || 'vi',
+      translateNonJapanese: game.runtimeConfig.translateNonJapanese,
+      translationEnabled: game.runtimeConfig.translationEnabled,
+      autoResizeUi: game.runtimeConfig.autoResizeUi,
+      forceFontOverride: game.runtimeConfig.forceFontOverride,
+      fontOverrideName: game.runtimeConfig.fontOverrideName || 'Segoe UI',
+      fontScale: game.runtimeConfig.fontScale || 1.0,
+      localCachePath: this.store.getFlatCachePath(game.id),
+      overlayVisible: false,
+    };
+    fs.writeFileSync(
+      path.join(targetPluginDir, 'unitrans_runtime.json'),
+      JSON.stringify(runtimeCfg, null, 2),
+      'utf-8'
+    );
+
+    if (!fs.existsSync(manifestPath)) {
+      const manifest: ManifestRecord = {
+        installedAt: new Date().toISOString(),
+        backend,
+        arch,
+        installedBepInEx,
+        addedPaths,
+      };
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf-8');
+    }
+
+    onProgress?.(`Đã triển khai ${pluginDllName} thành công!`);
+    return { deployedDll: path.join(targetPluginDir, pluginDllName) };
+  }
+
+  public launchGame(game: UnityGameProfile): { pid: number } {
+    if (!fs.existsSync(game.exePath)) {
+      throw new Error(`Không tìm thấy file game: ${game.exePath}`);
+    }
+    const child = spawn(game.exePath, [], {
+      cwd: game.gameDir,
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+
+    // Update lastPlayed timestamp
+    const games = this.store.getGames();
+    const match = games.find((g) => g.id === game.id);
+    if (match) {
+      match.lastPlayed = new Date().toISOString();
+      match.hasUniTransPlugin = true;
+      this.store.saveGames(games);
+    }
+
+    return { pid: child.pid || 0 };
+  }
+
+  /**
+   * Cleanly removes ONLY files installed by UniTrans Studio so the game folder returns to pristine state.
+   */
+  public cleanUnhook(game: UnityGameProfile): { removedCount: number } {
+    const gameDir = game.gameDir;
+    const manifestPath = path.join(gameDir, 'unitrans_manifest.json');
+    let removedCount = 0;
+
+    // Always remove UniTrans plugin subfolder
+    const uniTransPluginDir = path.join(gameDir, 'BepInEx', 'plugins', 'UniTrans');
+    if (fs.existsSync(uniTransPluginDir)) {
+      fs.rmSync(uniTransPluginDir, { recursive: true, force: true });
+      removedCount++;
+    }
+
+    if (fs.existsSync(manifestPath)) {
+      try {
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as ManifestRecord;
+        if (manifest.installedBepInEx) {
+          // Remove Doorstop & BepInEx files that UniTrans added
+          const topCleanup = [
+            'winhttp.dll',
+            'doorstop_config.ini',
+            '.doorstop_version',
+            'changelog.txt',
+            'BepInEx',
+            'dotnet',
+          ];
+          for (const item of topCleanup) {
+            const full = path.join(gameDir, item);
+            if (fs.existsSync(full)) {
+              fs.rmSync(full, { recursive: true, force: true });
+              removedCount++;
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+      fs.rmSync(manifestPath, { force: true });
+    }
+
+    const games = this.store.getGames();
+    const match = games.find((g) => g.id === game.id);
+    if (match) {
+      match.hasUniTransPlugin = false;
+      match.hasExistingBepInEx = fs.existsSync(path.join(gameDir, 'BepInEx'));
+      this.store.saveGames(games);
+    }
+
+    return { removedCount };
+  }
+}

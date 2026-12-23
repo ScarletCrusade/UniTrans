@@ -1,0 +1,98 @@
+{
+  "name": "unitrans-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "UniTrans Studio Desktop Launcher, Translator & Unity Managed Stat/Save Editor",
+  "main": "dist-electron/electron/main.js",
+  "scripts": {
+    "dev": "concurrently -k \"npm run dev:vite\" \"npm run dev:electron\"",
+    "dev:vite": "vite --port 5173 --strictPort",
+    "dev:electron": "wait-on tcp:5173 && tsc -p tsconfig.electron.json && electron . --dev",
+    "dev:web": "concurrently -k \"npm run dev:vite\" \"tsx watch electron/webServer.ts\"",
+    "build": "tsc -p tsconfig.electron.json && vite build",
+    "dist:exe": "npm run build && electron-builder --win",
+    "start": "npm run build && electron .",
+    "test": "vitest run"
+  },
+  "build": {
+    "appId": "com.unitrans.studio",
+    "productName": "UniTrans Studio",
+    "directories": {
+      "output": "../../release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
+      },
+      {
+        "from": "../../plugins/UniTrans.Mono/bin/Release/netstandard2.0/UniTrans.Mono.dll",
+        "to": "plugins/mono/UniTrans.Mono.dll"
+      },
+      {
+        "from": "../../plugins/UniTrans.Mono/bin/Release/netstandard2.0/UniTrans.Core.dll",
+        "to": "plugins/mono/UniTrans.Core.dll"
+      },
+      {
+        "from": "../../plugins/UniTrans.IL2CPP/bin/Release/net6.0/UniTrans.IL2CPP.dll",
+        "to": "plugins/il2cpp/UniTrans.IL2CPP.dll"
+      },
+      {
+        "from": "../../plugins/UniTrans.IL2CPP/bin/Release/net6.0/UniTrans.Core.dll",
+        "to": "plugins/il2cpp/UniTrans.Core.dll"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "UniTrans-Studio-Portable.exe"
+    }
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "unitrans-studio": "file:../.."
+  },
+  "devDependencies": {
+    "@types/adm-zip": "^0.5.7",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.2",
+    "electron": "^33.2.1",
+    "electron-builder": "^26.18.0",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6",
+    "vitest": "^2.1.8",
+    "wait-on": "^8.0.1"
+  }
+}
