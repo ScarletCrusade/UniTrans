@@ -105,6 +105,44 @@ namespace UniTrans.Tests
         public static FakeConfigHolder config_NewsInfo = new FakeConfigHolder();
     }
 
+    // Exact simulation of OPS-obfuscated TE.TEInt (encrypted v0/v1 + implicit conversions, NO "Obscured" name!)
+    public struct FakeObfuscatedTEInt
+    {
+        private const int Key = 54321;
+        private const int Offset = 13579;
+        public int v0;
+        public int v1;
+
+        public FakeObfuscatedTEInt(int val)
+        {
+            v0 = (val ^ Key) + Offset;
+            v1 = (val ^ 44321) + 13579;
+        }
+
+        public static implicit operator int(FakeObfuscatedTEInt x) => (x.v0 - Offset) ^ Key;
+        public static implicit operator FakeObfuscatedTEInt(int v) => new FakeObfuscatedTEInt(v);
+    }
+
+    public sealed class FakeIslandChildData
+    {
+        public Dictionary<string, FakeObfuscatedTEInt> goodsCount = new Dictionary<string, FakeObfuscatedTEInt>
+        {
+            ["coin"] = new FakeObfuscatedTEInt(300),
+            ["power"] = new FakeObfuscatedTEInt(100),
+            ["PhysiqueLv"] = new FakeObfuscatedTEInt(1)
+        };
+    }
+
+    public sealed class FakeIslandRootData
+    {
+        public FakeIslandChildData m_firstData = new FakeIslandChildData();
+    }
+
+    public sealed class FakeSaveMgr : GenericSingleton<FakeSaveMgr>
+    {
+        public FakeIslandRootData data { get; private set; } = new FakeIslandRootData();
+    }
+
     public sealed class FakeRuntimeBridge : IRuntimeBridge
     {
         public readonly List<RootObjectDescriptor> Roots = new List<RootObjectDescriptor>();
@@ -322,6 +360,48 @@ namespace UniTrans.Tests
             // Verify SpineAtlasAsset named "player_ron_Atlas" is NOT misclassified as SAVE_DATA
             var (cat, _) = PresetKeywords.Classify("Spine.Unity.SpineAtlasAsset", "Assembly-CSharp", "player_ron_rest_Atlas(SpineAtlasAsset).atlas.regions[29].offsetX");
             Assert.Equal("UI_DISPLAY", cat);
+        }
+
+        [Fact]
+        public void ManagedInspector_AutoCracksObfuscatedTEIntInsideDeepSingletonDictionary()
+        {
+            var mgr = new FakeSaveMgr();
+            FakeSaveMgr.SetInstance(mgr);
+
+            var bridge = new FakeRuntimeBridge();
+            bridge.Roots.Add(new RootObjectDescriptor
+            {
+                Name = "HappyGame.SaveMgr",
+                RootKind = "Static",
+                SceneName = "Global",
+                StaticType = typeof(FakeSaveMgr)
+            });
+
+            var engine = new ManagedInspectorEngine(bridge);
+
+            // 1. Tab 2 FirstScan for 300 finds goodsCount[coin] inside depth-5 Singleton -> data -> m_firstData -> Dictionary -> TEInt!
+            var scan = engine.FirstScan("exact", "300", "", "numeric", includeUi: false, hideConfigs: true);
+            var items = scan["items"] as List<object>;
+            Assert.NotNull(items);
+            Assert.Single(items);
+
+            var coinEntry = items[0] as Dictionary<string, object>;
+            Assert.Contains("goodsCount[coin]", coinEntry["path"].ToString());
+            Assert.Equal("OBSCURED", coinEntry["specialKind"].ToString());
+            Assert.Equal("SAVE_DATA", coinEntry["category"].ToString());
+
+            // 2. Write 99999 -> re-encrypts BOTH v0 & v1 cleanly inside Dictionary<string, FakeObfuscatedTEInt>!
+            var (ok, err, _) = engine.WriteValue(coinEntry["id"].ToString(), "99999", useSetter: true);
+            Assert.True(ok, err);
+            int actualDecrypted = mgr.data.m_firstData.goodsCount["coin"];
+            Assert.Equal(99999, actualDecrypted);
+            Assert.Equal((99999 ^ 54321) + 13579, mgr.data.m_firstData.goodsCount["coin"].v0);
+
+            // 3. Tab 1 Semantic search for "money" preset ALSO finds goodsCount[coin] immediately!
+            var semantic = engine.SearchByNameDetailed("", "money", includeUi: false, hideConfigs: true);
+            var semItems = semantic["items"] as List<object>;
+            Assert.NotNull(semItems);
+            Assert.Single(semItems);
         }
     }
 }

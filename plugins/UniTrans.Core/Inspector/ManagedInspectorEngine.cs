@@ -103,6 +103,17 @@ namespace UniTrans.Core.Inspector
     /// </summary>
     public sealed class ManagedInspectorEngine
     {
+        private sealed class EncryptedTypeCodec
+        {
+            public bool Supported;
+            public Type PrimitiveType;
+            public Func<object, object> Decrypt;
+            public Func<object, object> Encrypt;
+        }
+
+        private static readonly Dictionary<Type, EncryptedTypeCodec> CodecCache = new Dictionary<Type, EncryptedTypeCodec>();
+        private static readonly object CodecCacheLock = new object();
+
         private readonly IRuntimeBridge _bridge;
         private readonly Dictionary<string, TrackedEntry> _registry = new Dictionary<string, TrackedEntry>(StringComparer.Ordinal);
         private readonly Dictionary<string, FrozenEntry> _freezes = new Dictionary<string, FrozenEntry>(StringComparer.Ordinal);
@@ -150,7 +161,7 @@ namespace UniTrans.Core.Inspector
                 if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(rootType))
                     continue;
 
-                WalkRoot(root, includeUi, hideConfigs, maxDepth: 5, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, entry =>
+                WalkRoot(root, includeUi, hideConfigs, maxDepth: 6, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, entry =>
                 {
                     if (hideConfigs && entry.Category == "CONFIG_TABLE") return;
                     if (!includeUi && entry.Category == "UI_DISPLAY") return;
@@ -737,10 +748,16 @@ namespace UniTrans.Core.Inspector
             var walkType = type;
             int hierarchyCap = 0;
 
-            // IMPORTANT: Walk BaseType EVEN FOR STATIC CLASSES so Singleton<SaveManager>._instance is ALWAYS found!
+            // IMPORTANT: Walk BaseType EVEN FOR STATIC CLASSES so TE.Singleton<SaveMgr>._instance is ALWAYS found!
+            // CRITICAL: NEVER invoke PropertyInfo.GetValue(null) on static types — lazy Singleton.Instance getters
+            // can instantiate uninitialized Unity managers or hang SteamManager/Resources on the main thread!
             while (walkType != null && walkType != typeof(object) && walkType != typeof(ValueType) && hierarchyCap++ < 8)
             {
-                if (budgetHit) break;
+                if (budgetHit || sw.ElapsedMilliseconds >= timeBudgetMs || nodesVisited >= maxNodes)
+                {
+                    budgetHit = true;
+                    break;
+                }
                 if (!includeUi && (_bridge.IsUnityEngineType(walkType) || PresetKeywords.IsHeavyNonGameplayType(walkType)))
                     break;
 
@@ -750,7 +767,14 @@ namespace UniTrans.Core.Inspector
 
                 foreach (var field in fields)
                 {
-                    if (budgetHit) break;
+                    if (budgetHit || (++nodesVisited % 64 == 0 && sw.ElapsedMilliseconds >= timeBudgetMs))
+                    {
+                        if (sw.ElapsedMilliseconds >= timeBudgetMs || nodesVisited >= maxNodes)
+                        {
+                            budgetHit = true;
+                            break;
+                        }
+                    }
                     if (field.IsLiteral) continue;
                     if (field.Name.Contains("k__BackingField") == false && field.Name.StartsWith("<")) continue;
                     if (typeof(Delegate).IsAssignableFrom(field.FieldType)) continue;
@@ -766,7 +790,7 @@ namespace UniTrans.Core.Inspector
 
                     if (val == null) continue;
 
-                    var matchingProp = FindMatchingProperty(walkType, field.Name, niceName, isStatic);
+                    var matchingProp = isStatic ? null : FindMatchingProperty(walkType, field.Name, niceName, false);
 
                     steps.Add(new AccessStep
                     {
@@ -780,41 +804,45 @@ namespace UniTrans.Core.Inspector
                     steps.RemoveAt(steps.Count - 1);
                 }
 
-                PropertyInfo[] props;
-                try { props = walkType.GetProperties(flags); }
-                catch { props = Array.Empty<PropertyInfo>(); }
-
-                foreach (var prop in props)
+                // Only walk instance properties (NEVER static properties — avoids lazy Singleton.Instance hangs!)
+                if (!isStatic)
                 {
-                    if (budgetHit) break;
-                    if (!prop.CanRead || prop.GetIndexParameters().Length > 0) continue;
-                    if (typeof(Delegate).IsAssignableFrom(prop.PropertyType)) continue;
-                    if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(prop.PropertyType)) continue;
-                    if (seenFieldNames.Contains($"<{prop.Name}>k__BackingField") ||
-                        seenFieldNames.Contains(prop.Name) ||
-                        seenFieldNames.Contains("_" + char.ToLowerInvariant(prop.Name[0]) + prop.Name.Substring(1)))
-                        continue;
+                    PropertyInfo[] props;
+                    try { props = walkType.GetProperties(flags); }
+                    catch { props = Array.Empty<PropertyInfo>(); }
 
-                    if (hideConfigs && IsLikelyStaticConfigMemberName(prop.Name)) continue;
-
-                    if (!IsSafeAutoReadProperty(prop, isStatic))
-                        continue;
-
-                    object val;
-                    try { val = prop.GetValue(instance, null); }
-                    catch { continue; }
-
-                    if (val == null) continue;
-
-                    steps.Add(new AccessStep
+                    foreach (var prop in props)
                     {
-                        Kind = AccessStepKind.Property,
-                        Property = prop,
-                        DisplayName = prop.Name
-                    });
+                        if (budgetHit) break;
+                        if (!prop.CanRead || prop.GetIndexParameters().Length > 0) continue;
+                        if (typeof(Delegate).IsAssignableFrom(prop.PropertyType)) continue;
+                        if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(prop.PropertyType)) continue;
+                        if (seenFieldNames.Contains($"<{prop.Name}>k__BackingField") ||
+                            seenFieldNames.Contains(prop.Name) ||
+                            seenFieldNames.Contains("_" + char.ToLowerInvariant(prop.Name[0]) + prop.Name.Substring(1)))
+                            continue;
 
-                    WalkObject(root, val, $"{currentPath}.{prop.Name}", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, onLeaf);
-                    steps.RemoveAt(steps.Count - 1);
+                        if (hideConfigs && IsLikelyStaticConfigMemberName(prop.Name)) continue;
+
+                        if (!IsSafeAutoReadProperty(prop, false))
+                            continue;
+
+                        object val;
+                        try { val = prop.GetValue(instance, null); }
+                        catch { continue; }
+
+                        if (val == null) continue;
+
+                        steps.Add(new AccessStep
+                        {
+                            Kind = AccessStepKind.Property,
+                            Property = prop,
+                            DisplayName = prop.Name
+                        });
+
+                        WalkObject(root, val, $"{currentPath}.{prop.Name}", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, onLeaf);
+                        steps.RemoveAt(steps.Count - 1);
+                    }
                 }
 
                 walkType = walkType.BaseType;
@@ -1109,96 +1137,229 @@ namespace UniTrans.Core.Inspector
         }
 
         // =========================================================================
-        // OBSCURED TYPE (ACTk) & REACTIVE PROPERTY (UniRx/R3) HANDLERS
+        // UNIVERSAL ENCRYPTED-TYPE CODEC (ACTk ObscuredInt, TE.TEInt, OPS-Obfuscated SafeInt, etc.)
+        // Self-verifying round-trip probe: works even when method names are obfuscated!
         // =========================================================================
+        private static EncryptedTypeCodec GetOrResolveEncryptedCodec(Type type)
+        {
+            if (type == null || type.IsPrimitive || type.IsEnum || type == typeof(string) || type == typeof(decimal))
+                return null;
+
+            lock (CodecCacheLock)
+            {
+                if (CodecCache.TryGetValue(type, out var cached))
+                    return cached.Supported ? cached : null;
+            }
+
+            var resolved = ProbeEncryptedCodec(type);
+            lock (CodecCacheLock)
+            {
+                CodecCache[type] = resolved;
+            }
+            return resolved.Supported ? resolved : null;
+        }
+
+        private static EncryptedTypeCodec ProbeEncryptedCodec(Type type)
+        {
+            var unsupported = new EncryptedTypeCodec { Supported = false };
+            var ns = type.Namespace ?? string.Empty;
+            if (ns.StartsWith("System", StringComparison.Ordinal) ||
+                ns.StartsWith("UnityEngine", StringComparison.Ordinal) ||
+                ns.StartsWith("TMPro", StringComparison.Ordinal) ||
+                ns.StartsWith("Mono", StringComparison.Ordinal))
+                return unsupported;
+
+            var name = type.Name;
+            bool knownName = name.StartsWith("Obscured", StringComparison.Ordinal) ||
+                             name.IndexOf("Encrypted", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             name.IndexOf("SafeInt", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             name.IndexOf("SafeFloat", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             name.IndexOf("Crypto", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            // Only probe non-known types if they are structs (ValueType) — zero risk on arbitrary reference classes!
+            if (!knownName && !type.IsValueType)
+                return unsupported;
+
+            try
+            {
+                // 1. Collect candidate decryptors: (type) -> primitive P
+                var decryptors = new List<(Type PrimType, Func<object, object> Fn)>();
+
+                var getDec = type.GetMethod("GetDecrypted", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+                if (getDec != null && IsNumericOrBoolOrString(getDec.ReturnType))
+                {
+                    decryptors.Add((getDec.ReturnType, obj => getDec.Invoke(obj, null)));
+                }
+
+                var staticMethods = type.GetMethods(BindingFlags.Public | BindingFlags.Static);
+                foreach (var m in staticMethods)
+                {
+                    if (!IsNumericOrBoolOrString(m.ReturnType)) continue;
+                    if (m.Name != "op_Implicit" && !m.IsSpecialName) continue;
+                    var ps = m.GetParameters();
+                    if (ps.Length == 1 && ps[0].ParameterType == type)
+                    {
+                        var method = m;
+                        decryptors.Add((method.ReturnType, obj => method.Invoke(null, new[] { obj })));
+                    }
+                }
+
+                if (decryptors.Count == 0)
+                    return unsupported;
+
+                // 2. Collect candidate encryptors: (primitive P) -> type
+                var encryptors = new List<(Type PrimType, Func<object, object> Fn)>();
+
+                foreach (var m in staticMethods)
+                {
+                    if (m.ReturnType != type) continue;
+                    if (m.Name != "op_Implicit" && !m.IsSpecialName) continue;
+                    var ps = m.GetParameters();
+                    if (ps.Length == 1 && IsNumericOrBoolOrString(ps[0].ParameterType))
+                    {
+                        var method = m;
+                        encryptors.Add((ps[0].ParameterType, prim => method.Invoke(null, new[] { prim })));
+                    }
+                }
+
+                foreach (var ctor in type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+                {
+                    var ps = ctor.GetParameters();
+                    if (ps.Length == 1 && IsNumericOrBoolOrString(ps[0].ParameterType))
+                    {
+                        var c = ctor;
+                        encryptors.Add((ps[0].ParameterType, prim => c.Invoke(new[] { prim })));
+                    }
+                }
+
+                // 3. Self-verify round-trip on two distinct test values (e.g. 300 and 12345)!
+                // Guarantees 100% accuracy even on OPS-obfuscated structs like TE.TEInt with random method names!
+                foreach (var enc in encryptors)
+                {
+                    foreach (var dec in decryptors)
+                    {
+                        if (enc.PrimType != dec.PrimType) continue;
+                        if (VerifyRoundTrip(enc.PrimType, enc.Fn, dec.Fn))
+                        {
+                            return new EncryptedTypeCodec
+                            {
+                                Supported = true,
+                                PrimitiveType = enc.PrimType,
+                                Encrypt = enc.Fn,
+                                Decrypt = dec.Fn
+                            };
+                        }
+                    }
+                }
+
+                // Fallback for known ACTk Obscured types with read-only decryptor
+                if (knownName && decryptors.Count > 0)
+                {
+                    return new EncryptedTypeCodec
+                    {
+                        Supported = true,
+                        PrimitiveType = decryptors[0].PrimType,
+                        Decrypt = decryptors[0].Fn,
+                        Encrypt = encryptors.Count > 0 ? encryptors[0].Fn : null
+                    };
+                }
+            }
+            catch
+            {
+                // Never break scan if a custom type throws during probe
+            }
+
+            return unsupported;
+        }
+
+        private static bool VerifyRoundTrip(Type primType, Func<object, object> encrypt, Func<object, object> decrypt)
+        {
+            try
+            {
+                if (primType == typeof(int))
+                {
+                    var a = decrypt(encrypt(300));
+                    var b = decrypt(encrypt(12345));
+                    return a is int ia && ia == 300 && b is int ib && ib == 12345;
+                }
+                if (primType == typeof(long))
+                {
+                    var a = decrypt(encrypt(300L));
+                    var b = decrypt(encrypt(123456789L));
+                    return a is long la && la == 300L && b is long lb && lb == 123456789L;
+                }
+                if (primType == typeof(float))
+                {
+                    var a = decrypt(encrypt(12.5f));
+                    var b = decrypt(encrypt(300.25f));
+                    return a is float fa && Math.Abs(fa - 12.5f) < 1e-3f && b is float fb && Math.Abs(fb - 300.25f) < 1e-3f;
+                }
+                if (primType == typeof(double))
+                {
+                    var a = decrypt(encrypt(12.5d));
+                    var b = decrypt(encrypt(300.25d));
+                    return a is double da && Math.Abs(da - 12.5d) < 1e-5d && b is double db && Math.Abs(db - 300.25d) < 1e-5d;
+                }
+                if (primType == typeof(bool))
+                {
+                    return Equals(decrypt(encrypt(true)), true) && Equals(decrypt(encrypt(false)), false);
+                }
+                if (primType == typeof(string))
+                {
+                    return Equals(decrypt(encrypt("unitrans")), "unitrans");
+                }
+            }
+            catch
+            {
+                return false;
+            }
+            return false;
+        }
+
+        private static bool IsNumericOrBoolOrString(Type t)
+        {
+            return t == typeof(int) || t == typeof(long) || t == typeof(float) || t == typeof(double) ||
+                   t == typeof(short) || t == typeof(uint) || t == typeof(ulong) || t == typeof(byte) ||
+                   t == typeof(decimal) || t == typeof(bool) || t == typeof(string);
+        }
+
         public static bool TryUnwrapObscured(object obj, out object decryptedValue, out Type decryptedType)
         {
             decryptedValue = null;
             decryptedType = null;
             if (obj == null) return false;
 
-            var type = obj.GetType();
-            var name = type.Name;
-            if (!name.StartsWith("Obscured", StringComparison.Ordinal) &&
-                !name.Contains("Encrypted") &&
-                !name.Contains("SafeInt") &&
-                !name.Contains("SafeFloat"))
+            var codec = GetOrResolveEncryptedCodec(obj.GetType());
+            if (codec == null || codec.Decrypt == null) return false;
+
+            try
+            {
+                decryptedValue = codec.Decrypt(obj);
+                decryptedType = codec.PrimitiveType;
+                return decryptedValue != null;
+            }
+            catch
+            {
                 return false;
-
-            // ACTk ObscuredInt/ObscuredFloat/etc. expose GetDecrypted()
-            var getDecrypted = type.GetMethod("GetDecrypted", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
-            if (getDecrypted != null)
-            {
-                try
-                {
-                    decryptedValue = getDecrypted.Invoke(obj, null);
-                    decryptedType = getDecrypted.ReturnType;
-                    return decryptedValue != null;
-                }
-                catch { }
             }
-
-            // Fallback: op_Implicit(ObscuredT -> T)
-            foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.Static))
-            {
-                if (m.Name == "op_Implicit" && IsLeafType(m.ReturnType))
-                {
-                    var ps = m.GetParameters();
-                    if (ps.Length == 1 && ps[0].ParameterType == type)
-                    {
-                        try
-                        {
-                            decryptedValue = m.Invoke(null, new[] { obj });
-                            decryptedType = m.ReturnType;
-                            return decryptedValue != null;
-                        }
-                        catch { }
-                    }
-                }
-            }
-
-            return false;
         }
 
         public static bool TryWrapObscured(Type obscuredType, string rawValueStr, out object wrapped)
         {
             wrapped = null;
-            // Preferred: static op_Implicit(T -> ObscuredT)
-            foreach (var m in obscuredType.GetMethods(BindingFlags.Public | BindingFlags.Static))
-            {
-                if (m.Name == "op_Implicit" && m.ReturnType == obscuredType)
-                {
-                    var ps = m.GetParameters();
-                    if (ps.Length == 1 && IsLeafType(ps[0].ParameterType))
-                    {
-                        try
-                        {
-                            var primitive = ConvertValue(rawValueStr, ps[0].ParameterType);
-                            wrapped = m.Invoke(null, new[] { primitive });
-                            return wrapped != null;
-                        }
-                        catch { }
-                    }
-                }
-            }
+            var codec = GetOrResolveEncryptedCodec(obscuredType);
+            if (codec == null || codec.Encrypt == null) return false;
 
-            // Fallback: constructor(T)
-            foreach (var ctor in obscuredType.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+            try
             {
-                var ps = ctor.GetParameters();
-                if (ps.Length == 1 && IsLeafType(ps[0].ParameterType))
-                {
-                    try
-                    {
-                        var primitive = ConvertValue(rawValueStr, ps[0].ParameterType);
-                        wrapped = ctor.Invoke(new[] { primitive });
-                        return wrapped != null;
-                    }
-                    catch { }
-                }
+                var primitive = ConvertValue(rawValueStr, codec.PrimitiveType);
+                wrapped = codec.Encrypt(primitive);
+                return wrapped != null;
             }
-
-            return false;
+            catch
+            {
+                return false;
+            }
         }
 
         public static bool TryUnwrapReactive(object obj, out object innerValue, out PropertyInfo valueProp)

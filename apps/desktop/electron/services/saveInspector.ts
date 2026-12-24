@@ -28,27 +28,79 @@ export function stripUnityPrefHash(rawKey: string): string {
 export class SaveInspectorService {
   constructor(private readonly store: ProfileStore) {}
 
-  public listSaveFiles(gameDir: string, persistentDataPath: string): SaveFileInfo[] {
-    const roots: string[] = [];
-    if (persistentDataPath && fs.existsSync(persistentDataPath)) {
-      roots.push(persistentDataPath);
+  public listSaveFiles(gameDir: string, persistentDataPath: string, dataDir?: string): SaveFileInfo[] {
+    const roots: Array<{ dir: string; label: string; topOnly?: boolean }> = [];
+    const seenDirs = new Set<string>();
+
+    const addRoot = (dir: string, label: string, topOnly = false) => {
+      if (!dir || !fs.existsSync(dir)) return;
+      const key = path.resolve(dir).toLowerCase();
+      if (seenDirs.has(key)) return;
+      seenDirs.add(key);
+      roots.push({ dir, label, topOnly });
+    };
+
+    if (persistentDataPath) addRoot(persistentDataPath, 'AppData');
+
+    // Also inspect Unity <Game>_Data folder for games that store saves right in Application.dataPath (e.g. file_island.dat)!
+    let resolvedDataDir = dataDir || '';
+    if (!resolvedDataDir && gameDir && fs.existsSync(gameDir)) {
+      try {
+        const sub = fs.readdirSync(gameDir, { withFileTypes: true }).find((d) => d.isDirectory() && d.name.endsWith('_Data'));
+        if (sub) resolvedDataDir = path.join(gameDir, sub.name);
+      } catch {
+        // ignore
+      }
     }
-    const localSaveCandidates = ['Save', 'SaveData', 'Saves', 'UserData', 'save', 'savedata'];
-    for (const folder of localSaveCandidates) {
-      const p = path.join(gameDir, folder);
-      if (fs.existsSync(p) && !roots.includes(p)) roots.push(p);
+    if (resolvedDataDir) addRoot(resolvedDataDir, path.basename(resolvedDataDir), true);
+
+    // Automatically discover any Save / Backup / UserData folders directly inside gameDir (e.g. BackupsFile_Auto, SaveData...)
+    if (gameDir && fs.existsSync(gameDir)) {
+      try {
+        for (const entry of fs.readdirSync(gameDir, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          const lower = entry.name.toLowerCase();
+          if (
+            lower.includes('save') ||
+            lower.includes('backup') ||
+            lower === 'userdata' ||
+            lower === 'slot'
+          ) {
+            addRoot(path.join(gameDir, entry.name), entry.name, false);
+          }
+        }
+      } catch {
+        // ignore
+      }
     }
 
     const found: SaveFileInfo[] = [];
     for (const root of roots) {
-      this.walkSaveDir(root, root, found, 0);
+      this.walkSaveDir(root.dir, root.dir, root.label, found, 0, root.topOnly ? 0 : 3);
     }
     found.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
     return found;
   }
 
-  private walkSaveDir(root: string, dir: string, out: SaveFileInfo[], depth: number): void {
-    if (depth > 3 || out.length > 200) return;
+  private static readonly IGNORED_UNITY_DATA_FILES = new Set([
+    'app.info',
+    'boot.config',
+    'runtimeinitializeonloads.json',
+    'scriptingassemblies.json',
+    'player.log',
+    'player-prev.log',
+    'output_log.txt',
+  ]);
+
+  private walkSaveDir(
+    root: string,
+    dir: string,
+    label: string,
+    out: SaveFileInfo[],
+    depth: number,
+    maxDepth: number
+  ): void {
+    if (depth > maxDepth || out.length > 200) return;
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -58,19 +110,27 @@ export class SaveInspectorService {
 
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
+      const lower = entry.name.toLowerCase();
       if (entry.isDirectory()) {
-        if (entry.name.toLowerCase().includes('crash') || entry.name === 'Unity') continue;
-        this.walkSaveDir(root, full, out, depth + 1);
-      } else if (entry.isFile()) {
-        if (entry.name.endsWith('.log') || entry.name.endsWith('.txt') && entry.name.toLowerCase() === 'player.log')
+        if (depth >= maxDepth) continue;
+        if (lower.includes('crash') || entry.name === 'Unity' || lower === 'managed' || lower === 'resources' || lower === 'plugins')
           continue;
+        this.walkSaveDir(root, full, label, out, depth + 1, maxDepth);
+      } else if (entry.isFile()) {
+        if (lower.endsWith('.log') || SaveInspectorService.IGNORED_UNITY_DATA_FILES.has(lower)) continue;
+        // Inside *_Data top-level, skip Unity asset bundles/level files and keep real save files (.dat, .sav, .save, .es3, .json, .xml)
+        if (maxDepth === 0) {
+          const allowedExt = /\.(dat|sav|save|es3|json|xml|txt|ini|slot)$/i.test(lower);
+          if (!allowedExt || lower.endsWith('_cover.dat')) continue;
+        }
         try {
           const stat = fs.statSync(full);
-          if (stat.size > 15 * 1024 * 1024) continue; // skip >15MB blobs
+          if (stat.size === 0 || stat.size > 15 * 1024 * 1024) continue;
           const format = this.detectSaveFormat(full);
+          const rel = path.relative(root, full);
           out.push({
             path: full,
-            relativePath: path.relative(root, full),
+            relativePath: `${label}/${rel}`.replace(/\\/g, '/'),
             size: stat.size,
             modifiedAt: stat.mtime.toISOString(),
             format,

@@ -253,6 +253,30 @@ describe('Save Inspector & Unity PlayerPrefs Utilities', () => {
     const read3 = inspector.readSaveFile(saveFile);
     expect(JSON.parse(read3.content).money.value).toBe(500);
   });
+
+  it('discovers saves inside *_Data/*.dat and BackupsFile_* folders automatically', () => {
+    const dataDir = makeTempDir('unitrans-data-');
+    const gameDir = makeTempDir('unitrans-game-');
+    const unityData = path.join(gameDir, 'Island_Data');
+    const backupAuto = path.join(gameDir, 'BackupsFile_Auto', '2026-12-24');
+    fs.mkdirSync(unityData, { recursive: true });
+    fs.mkdirSync(backupAuto, { recursive: true });
+
+    fs.writeFileSync(path.join(unityData, 'file_island.dat'), '{"initialize":3,"gamePlay":675}', 'utf-8');
+    fs.writeFileSync(path.join(unityData, 'file_island_cover.dat'), 'binaryimg', 'utf-8');
+    fs.writeFileSync(path.join(unityData, 'app.info'), 'DefaultCompany\nIsland', 'utf-8');
+    fs.writeFileSync(path.join(backupAuto, 'file_island.dat'), '{"initialize":3,"gamePlay":600}', 'utf-8');
+
+    const store = new ProfileStore(dataDir);
+    const inspector = new SaveInspectorService(store);
+    const files = inspector.listSaveFiles(gameDir, '', unityData);
+
+    const names = files.map((f) => f.relativePath);
+    expect(names.some((n) => n.includes('Island_Data/file_island.dat'))).toBe(true);
+    expect(names.some((n) => n.includes('BackupsFile_Auto/2026-12-24/file_island.dat'))).toBe(true);
+    expect(names.some((n) => n.includes('app.info'))).toBe(false);
+    expect(names.some((n) => n.includes('_cover.dat'))).toBe(false);
+  });
 });
 
 describe('BridgeServer Loopback TCP NDJSON IPC', () => {

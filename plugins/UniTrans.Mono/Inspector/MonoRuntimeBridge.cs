@@ -18,7 +18,9 @@ namespace UniTrans.Mono.Inspector
         {
             "mscorlib", "System", "Microsoft.", "Mono.", "UnityEngine", "Unity.",
             "UnityEditor", "BepInEx", "0Harmony", "HarmonyX", "MonoMod", "UniTrans", "netstandard",
-            "spine-", "Spine", "DOTween", "Newtonsoft", "UniTask", "Sirenix", "I2.", "TextMeshPro"
+            "spine-", "Spine", "DOTween", "Newtonsoft", "UniTask", "Sirenix", "I2.", "TextMeshPro",
+            "Cinemachine", "Flexalon", "Steamworks", "com.rlabrecque", "ICSharpCode", "Excel",
+            "IngameDebugConsole", "OPS."
         };
 
         public IEnumerable<RootObjectDescriptor> EnumerateRoots(bool includeUi)
@@ -71,7 +73,11 @@ namespace UniTrans.Mono.Inspector
                 };
             }
 
-            // 3. Static classes & Singleton<T> subclasses in game assemblies (Assembly-CSharp, etc.)
+            // 3. Static classes & Singleton<T> subclasses — prioritize Save/Data/Global/Manager classes FIRST
+            // so core SaveMgr/PlayerData singletons are ALWAYS scanned in the first few milliseconds!
+            var highPriorityStatics = new List<RootObjectDescriptor>();
+            var normalStatics = new List<RootObjectDescriptor>();
+
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
             {
                 var asmName = asm.GetName().Name ?? string.Empty;
@@ -87,35 +93,47 @@ namespace UniTrans.Mono.Inspector
                 {
                     var t = types[i];
                     if (t == null || t.IsGenericTypeDefinition || t.IsEnum || t.IsInterface) continue;
-                    if (t.Name.StartsWith("<", StringComparison.Ordinal)) continue;
+                    if (t.Name.Contains("<") || t.Name.StartsWith("Steam", StringComparison.OrdinalIgnoreCase)) continue;
                     if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(t)) continue;
 
-                    // Check flattened static fields & static properties (catches Singleton<MySaveManager>.Instance!)
-                    bool hasStaticMembers = false;
+                    bool hasStaticFields = false;
                     try
                     {
                         var sf = t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.FlattenHierarchy);
-                        if (sf.Length > 0) hasStaticMembers = true;
-                        else
+                        for (int f = 0; f < sf.Length; f++)
                         {
-                            var sp = t.GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.FlattenHierarchy);
-                            if (sp.Length > 0) hasStaticMembers = true;
+                            if (!sf[f].IsLiteral) { hasStaticFields = true; break; }
                         }
                     }
                     catch { continue; }
 
-                    if (hasStaticMembers)
+                    if (hasStaticFields)
                     {
-                        yield return new RootObjectDescriptor
+                        var desc = new RootObjectDescriptor
                         {
                             Name = t.FullName ?? t.Name,
                             RootKind = "Static",
                             SceneName = "Global",
                             StaticType = t
                         };
+                        var lower = (t.FullName ?? t.Name).ToLowerInvariant();
+                        if (lower.Contains("save") || lower.Contains("global") || lower.Contains("player") ||
+                            lower.Contains("data") || lower.Contains("manager") || lower.Contains("mgr") ||
+                            lower.Contains("game") || lower.Contains("user") || lower.Contains("wallet") ||
+                            lower.Contains("bag") || lower.Contains("status"))
+                        {
+                            highPriorityStatics.Add(desc);
+                        }
+                        else
+                        {
+                            normalStatics.Add(desc);
+                        }
                     }
                 }
             }
+
+            for (int i = 0; i < highPriorityStatics.Count; i++) yield return highPriorityStatics[i];
+            for (int i = 0; i < normalStatics.Count; i++) yield return normalStatics[i];
 
             // 4. Loaded ScriptableObjects from game assemblies (excluding Spine/Atlas/TMP/Graphic assets!)
             ScriptableObject[] allSos;

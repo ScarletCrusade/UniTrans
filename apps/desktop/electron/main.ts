@@ -360,7 +360,7 @@ function registerIpcHandlers(): void {
     if (!game) return [];
     const liveSession = bridge.getSession(gameId);
     const saveDir = liveSession?.persistentDataPath || game.persistentDataPath || '';
-    return saveInspector.listSaveFiles(game.gameDir, saveDir);
+    return saveInspector.listSaveFiles(game.gameDir, saveDir, game.dataDir);
   });
 
   ipcMain.handle('saves:read', (_ev, filePath: string) => saveInspector.readSaveFile(filePath));
