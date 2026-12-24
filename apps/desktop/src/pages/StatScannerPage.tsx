@@ -41,6 +41,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
   const [query, setQuery] = useState('');
   const [activePreset, setActivePreset] = useState('');
   const [includeUi, setIncludeUi] = useState(false);
+  const [hideConfigs, setHideConfigs] = useState(true);
   const [useSetter, setUseSetter] = useState(true);
 
   const [scanValue, setScanValue] = useState('');
@@ -48,11 +49,26 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
   const [scanMode, setScanMode] = useState<'exact' | 'unknown' | 'range'>('exact');
   const [scanValueType, setScanValueType] = useState('numeric');
   const [hasFirstScan, setHasFirstScan] = useState(false);
-  const [totalMatches, setTotalMatches] = useState(0);
 
-  const [results, setResults] = useState<ManagedStatItem[]>([]);
+  // Keep Tab 1 & Tab 2 results cleanly separated so switching tabs never confuses old results
+  const [semanticResults, setSemanticResults] = useState<ManagedStatItem[]>([]);
+  const [semanticTotal, setSemanticTotal] = useState(0);
+  const [semanticMeta, setSemanticMeta] = useState<{ elapsedMs?: number; scannedNodes?: number }>({});
+
+  const [diffResults, setDiffResults] = useState<ManagedStatItem[]>([]);
+  const [diffTotal, setDiffTotal] = useState(0);
+  const [diffMeta, setDiffMeta] = useState<{ elapsedMs?: number; scannedNodes?: number }>({});
+
   const [loading, setLoading] = useState(false);
   const [editValues, setEditValues] = useState<Record<string, string>>({});
+
+  const results = modeTab === 'semantic' ? semanticResults : diffResults;
+  const totalMatches = modeTab === 'semantic' ? semanticTotal : diffTotal;
+  const scanMeta = modeTab === 'semantic' ? semanticMeta : diffMeta;
+  const setResults = (updater: ManagedStatItem[] | ((prev: ManagedStatItem[]) => ManagedStatItem[])) => {
+    if (modeTab === 'semantic') setSemanticResults(updater);
+    else setDiffResults(updater);
+  };
 
   const [methodModalItem, setMethodModalItem] = useState<ManagedStatItem | null>(null);
   const [methods, setMethods] = useState<StatMethodInfo[]>([]);
@@ -70,15 +86,17 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
         query,
         preset: chosenPreset,
         includeUi,
+        hideConfigs,
         maxResults: 200,
       });
       const items: ManagedStatItem[] = res?.items || [];
-      setResults(items);
-      setTotalMatches(res?.totalMatches || items.length);
+      setSemanticResults(items);
+      setSemanticTotal(res?.totalMatches || items.length);
+      setSemanticMeta({ elapsedMs: res?.elapsedMs, scannedNodes: res?.scannedNodes });
       const drafts: Record<string, string> = {};
       items.forEach((it) => (drafts[it.id] = it.value));
-      setEditValues(drafts);
-      onNotify(`Found ${items.length} live C# variables.`, 'success');
+      setEditValues((prev) => ({ ...prev, ...drafts }));
+      onNotify(`Found ${items.length} live C# variables (${res?.elapsedMs ?? 0}ms).`, 'success');
     } catch (err: any) {
       onNotify(err?.message || 'Scan failed.', 'error');
     } finally {
@@ -96,15 +114,17 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
         valueMax: scanValueMax,
         valueType: scanValueType,
         includeUi,
+        hideConfigs,
       });
       const items: ManagedStatItem[] = res?.items || [];
-      setResults(items);
-      setTotalMatches(res?.totalMatches || items.length);
+      setDiffResults(items);
+      setDiffTotal(res?.totalMatches || items.length);
+      setDiffMeta({ elapsedMs: res?.elapsedMs, scannedNodes: res?.scannedNodes });
       setHasFirstScan(true);
       const drafts: Record<string, string> = {};
       items.forEach((it) => (drafts[it.id] = it.value));
-      setEditValues(drafts);
-      onNotify(`First Scan: ${res?.totalMatches ?? 0} matches.`, 'info');
+      setEditValues((prev) => ({ ...prev, ...drafts }));
+      onNotify(`First Scan: ${res?.totalMatches ?? 0} matches (${res?.elapsedMs ?? 0}ms).`, 'info');
     } catch (err: any) {
       onNotify(err?.message || 'First Scan failed.', 'error');
     } finally {
@@ -122,11 +142,11 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
         valueMax: scanValueMax,
       });
       const items: ManagedStatItem[] = res?.items || [];
-      setResults(items);
-      setTotalMatches(res?.totalMatches || items.length);
+      setDiffResults(items);
+      setDiffTotal(res?.totalMatches || items.length);
       const drafts: Record<string, string> = {};
       items.forEach((it) => (drafts[it.id] = it.value));
-      setEditValues(drafts);
+      setEditValues((prev) => ({ ...prev, ...drafts }));
       onNotify(`Next Scan (${nextMode}): ${res?.totalMatches ?? 0} remaining.`, 'success');
     } catch (err: any) {
       onNotify(err?.message || 'Next Scan failed.', 'error');
@@ -138,8 +158,9 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
   const resetDiffScan = async () => {
     if (isConnected) await window.unitrans.resetScanStats(gameId);
     setHasFirstScan(false);
-    setResults([]);
-    setTotalMatches(0);
+    setDiffResults([]);
+    setDiffTotal(0);
+    setDiffMeta({});
   };
 
   const refreshVisibleValues = async () => {
@@ -226,7 +247,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
           <p className="mt-0.5 text-xs text-slate-400">{t('statBannerDesc')}</p>
         </div>
 
-        <div className="flex items-center gap-4 text-xs">
+        <div className="flex flex-wrap items-center gap-4 text-xs">
           <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-200">
             <input
               type="checkbox"
@@ -235,6 +256,15 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
               className="accent-accent-500"
             />
             {t('preferSetterLabel')}
+          </label>
+          <label className="inline-flex items-center gap-1.5 cursor-pointer text-emerald-300">
+            <input
+              type="checkbox"
+              checked={hideConfigs}
+              onChange={(e) => setHideConfigs(e.target.checked)}
+              className="accent-accent-500"
+            />
+            {t('hideConfigsLabel')}
           </label>
           <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-400">
             <input
@@ -398,29 +428,36 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
             </div>
 
             {hasFirstScan && (
-              <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800">
-                <span className="text-xs text-slate-400 mr-1">{t('nextScanLabel')}</span>
-                <button disabled={loading} onClick={() => runNextScan('exact')} className="btn-primary py-1.5 text-xs">
-                  {t('nextExact')}
-                </button>
-                <button disabled={loading} onClick={() => runNextScan('changed')} className="btn-secondary py-1.5 text-xs">
-                  {t('nextChanged')}
-                </button>
-                <button disabled={loading} onClick={() => runNextScan('increased')} className="btn-secondary py-1.5 text-xs text-emerald-300">
-                  {t('nextIncreased')}
-                </button>
-                <button disabled={loading} onClick={() => runNextScan('decreased')} className="btn-secondary py-1.5 text-xs text-rose-300">
-                  {t('nextDecreased')}
-                </button>
-                <button disabled={loading} onClick={() => runNextScan('increased_by')} className="btn-secondary py-1.5 text-xs">
-                  {t('nextIncBy')}
-                </button>
-                <button disabled={loading} onClick={() => runNextScan('decreased_by')} className="btn-secondary py-1.5 text-xs">
-                  {t('nextDecBy')}
-                </button>
-                <button disabled={loading} onClick={() => runNextScan('unchanged')} className="btn-secondary py-1.5 text-xs">
-                  {t('nextUnchanged')}
-                </button>
+              <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                {diffTotal > 1 && (
+                  <div className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-xs text-sky-100">
+                    💡 {t('diffGuideBanner')}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-slate-400 mr-1">{t('nextScanLabel')}</span>
+                  <button disabled={loading} onClick={() => runNextScan('exact')} className="btn-primary py-1.5 text-xs">
+                    {t('nextExact')}
+                  </button>
+                  <button disabled={loading} onClick={() => runNextScan('changed')} className="btn-secondary py-1.5 text-xs">
+                    {t('nextChanged')}
+                  </button>
+                  <button disabled={loading} onClick={() => runNextScan('increased')} className="btn-secondary py-1.5 text-xs text-emerald-300">
+                    {t('nextIncreased')}
+                  </button>
+                  <button disabled={loading} onClick={() => runNextScan('decreased')} className="btn-secondary py-1.5 text-xs text-rose-300">
+                    {t('nextDecreased')}
+                  </button>
+                  <button disabled={loading} onClick={() => runNextScan('increased_by')} className="btn-secondary py-1.5 text-xs">
+                    {t('nextIncBy')}
+                  </button>
+                  <button disabled={loading} onClick={() => runNextScan('decreased_by')} className="btn-secondary py-1.5 text-xs">
+                    {t('nextDecBy')}
+                  </button>
+                  <button disabled={loading} onClick={() => runNextScan('unchanged')} className="btn-secondary py-1.5 text-xs">
+                    {t('nextUnchanged')}
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -431,6 +468,11 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
         <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5 text-xs text-slate-400">
           <span>
             {t('resultsLabel')}: <b className="text-white">{results.length}</b> / {totalMatches}
+            {scanMeta.elapsedMs !== undefined && (
+              <span className="ml-2 text-slate-500 font-mono">
+                ({scanMeta.elapsedMs}ms • {scanMeta.scannedNodes ?? 0} nodes)
+              </span>
+            )}
           </span>
           <span>{t('resultsHint')}</span>
         </div>
@@ -450,6 +492,10 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                       <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 border border-emerald-500/40 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
                         <ShieldCheck className="h-3 w-3" />
                         SAVEABLE DATA
+                      </span>
+                    ) : item.category === 'CONFIG_TABLE' ? (
+                      <span className="rounded bg-slate-700/60 border border-slate-600/60 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
+                        CONFIG / STATIC
                       </span>
                     ) : item.category === 'UI_DISPLAY' ? (
                       <span className="rounded bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">

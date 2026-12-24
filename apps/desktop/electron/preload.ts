@@ -74,6 +74,7 @@ const api = {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (next: any) => ipcRenderer.invoke('settings:save', next),
   testProvider: (provider: string, settings: any) => ipcRenderer.invoke('settings:test-provider', provider, settings),
+  listProviderModels: (provider: string, settings: any) => ipcRenderer.invoke('settings:list-models', provider, settings),
 
   // Events
   onEvent: (channel: string, listener: (payload: any) => void) => {

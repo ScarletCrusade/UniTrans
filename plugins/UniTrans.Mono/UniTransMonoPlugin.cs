@@ -293,13 +293,10 @@ namespace UniTrans.Mono
                     var query = msg.GetString("query", "");
                     var preset = msg.GetString("preset", "");
                     var includeUi = msg.GetBool("includeUi", false);
+                    var hideConfigs = msg.GetBool("hideConfigs", true);
                     var maxResults = msg.GetInt("maxResults", 150);
-                    var items = _inspector.SearchByName(query, preset, includeUi, maxResults);
-                    _ipc.SendResponse(reqId, true, new Dictionary<string, object>
-                    {
-                        ["totalMatches"] = items.Count,
-                        ["items"] = items
-                    });
+                    var res = _inspector.SearchByNameDetailed(query, preset, includeUi, hideConfigs, maxResults);
+                    _ipc.SendResponse(reqId, true, res);
                     break;
                 }
 
@@ -310,7 +307,8 @@ namespace UniTrans.Mono
                     var valMax = msg.GetString("valueMax", "");
                     var valType = msg.GetString("valueType", "all");
                     var includeUi = msg.GetBool("includeUi", false);
-                    var res = _inspector.FirstScan(mode, val, valMax, valType, includeUi);
+                    var hideConfigs = msg.GetBool("hideConfigs", true);
+                    var res = _inspector.FirstScan(mode, val, valMax, valType, includeUi, hideConfigs);
                     _ipc.SendResponse(reqId, true, res);
                     break;
                 }

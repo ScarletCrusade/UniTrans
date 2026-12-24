@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Save, Zap, CheckCircle2, XCircle, RefreshCw, Globe, Cpu, Sparkles } from 'lucide-react';
+import { Save, Zap, CheckCircle2, XCircle, RefreshCw, Globe, Cpu, Sparkles, ListFilter, Info } from 'lucide-react';
 import { AppSettings, TranslationProviderId } from '../../shared/types';
 import { I18nKey, useI18n } from '../i18n/translations';
 
@@ -33,6 +33,8 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
   const { t, lang } = useI18n();
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [testing, setTesting] = useState(false);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [testResult, setTestResult] = useState<{ ok: boolean; sample?: string; latencyMs: number; error?: string } | null>(null);
 
   useEffect(() => {
@@ -41,6 +43,26 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
 
   const activeMeta = PROVIDER_META.find((p) => p.id === draft.activeProvider) || PROVIDER_META[0];
   const activeCfg = draft.providers[draft.activeProvider];
+  const supportsFetchModels = ['gemini', 'openai', 'ollama', 'lmstudio', 'sakura'].includes(draft.activeProvider);
+  const isOfflineProvider = ['ollama', 'lmstudio', 'sakura'].includes(draft.activeProvider);
+
+  const handleFetchModels = async () => {
+    setFetchingModels(true);
+    try {
+      const res = await window.unitrans.listProviderModels(draft.activeProvider, draft);
+      if (res.ok && res.models.length > 0) {
+        setAvailableModels(res.models);
+        onNotify(`Loaded ${res.models.length} models for ${activeMeta.name}.`, 'success');
+      } else {
+        setAvailableModels([]);
+        onNotify(res.error || 'No models found.', 'error');
+      }
+    } catch (err: any) {
+      onNotify(err?.message || 'Failed to load models.', 'error');
+    } finally {
+      setFetchingModels(false);
+    }
+  };
 
   const updateProviderField = (field: 'apiKey' | 'baseUrl' | 'model' | 'temperature', value: any) => {
     setDraft((prev) => ({
@@ -160,6 +182,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
                 onClick={() => {
                   setDraft({ ...draft, activeProvider: p.id });
                   setTestResult(null);
+                  setAvailableModels([]);
                 }}
                 className={`text-left rounded-xl border p-3 transition ${
                   selected
@@ -178,15 +201,39 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-surface-950/70 p-4 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-semibold text-white">
               {t('configForLabel')}: {activeMeta.name}
             </span>
-            <button disabled={testing} onClick={handleTest} className="btn-secondary text-xs py-1.5">
-              {testing ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5 text-amber-400" />}
-              {t('testTranslationBtn')}
-            </button>
+            <div className="flex items-center gap-2">
+              {supportsFetchModels && (
+                <button disabled={fetchingModels} onClick={handleFetchModels} className="btn-secondary text-xs py-1.5">
+                  {fetchingModels ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <ListFilter className="h-3.5 w-3.5 text-sky-400" />}
+                  {t('fetchModelsBtn')}
+                </button>
+              )}
+              <button disabled={testing} onClick={handleTest} className="btn-secondary text-xs py-1.5">
+                {testing ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5 text-amber-400" />}
+                {t('testTranslationBtn')}
+              </button>
+            </div>
           </div>
+
+          {isOfflineProvider && (
+            <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-3 text-xs text-sky-100 flex items-start gap-2">
+              <Info className="h-4 w-4 shrink-0 text-sky-400 mt-0.5" />
+              <div>
+                <div className="font-semibold text-sky-300">{t('offlineGuideTitle')}</div>
+                <div className="mt-1 text-slate-200 leading-relaxed">
+                  {draft.activeProvider === 'ollama'
+                    ? t('offlineGuideOllama')
+                    : draft.activeProvider === 'lmstudio'
+                    ? t('offlineGuideLmStudio')
+                    : t('offlineGuideSakura')}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {activeMeta.needsKey && (
@@ -216,11 +263,28 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
             {activeMeta.needsModel && (
               <div>
                 <label className="block text-xs text-slate-400 mb-1">{t('modelNameLabel')}</label>
-                <input
-                  value={activeCfg.model}
-                  onChange={(e) => updateProviderField('model', e.target.value)}
-                  className="input-dark font-mono"
-                />
+                {availableModels.length > 0 ? (
+                  <select
+                    value={activeCfg.model}
+                    onChange={(e) => updateProviderField('model', e.target.value)}
+                    className="input-dark font-mono"
+                  >
+                    {!availableModels.includes(activeCfg.model) && (
+                      <option value={activeCfg.model}>{activeCfg.model}</option>
+                    )}
+                    {availableModels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    value={activeCfg.model}
+                    onChange={(e) => updateProviderField('model', e.target.value)}
+                    className="input-dark font-mono"
+                  />
+                )}
               </div>
             )}
 

@@ -45,8 +45,18 @@ const PROMPT_PRESETS: Record<string, string> = {
  * - Offline Local AI (Uncensored R18): Ollama, LM Studio, SakuraLLM
  * Plus Glossary enforcement & MTool ManualTransFile.json / XUnity import-export.
  */
+interface BingWebSession {
+  ig: string;
+  iid: string;
+  key: string;
+  token: string;
+  cookie: string;
+  counter: number;
+  expiresAt: number;
+}
+
 export class TranslationHub {
-  private bingToken: { token: string; expiresAt: number } | null = null;
+  private bingSession: BingWebSession | null = null;
 
   public async translateBatch(
     items: BatchItemInput[],
@@ -80,6 +90,56 @@ export class TranslationHub {
     }
   }
 
+  public async listModels(
+    provider: TranslationProviderId,
+    settings: AppSettings
+  ): Promise<{ ok: boolean; models: string[]; error?: string }> {
+    try {
+      const cfg = settings.providers[provider];
+      if (provider === 'gemini') {
+        if (!cfg.apiKey?.trim()) return { ok: false, models: [], error: 'Vui lòng nhập Gemini API Key trước khi tải danh sách model.' };
+        const base = (cfg.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
+        const resp = await fetchWithTimeout(`${base}/models?key=${encodeURIComponent(cfg.apiKey.trim())}`, { method: 'GET' }, 15000);
+        if (!resp.ok) throw new Error(`Gemini HTTP ${resp.status}: ${await resp.text()}`);
+        const data: any = await resp.json();
+        const models: string[] = (data?.models || [])
+          .filter((m: any) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+          .map((m: any) => String(m.name || '').replace(/^models\//, ''))
+          .filter((id: string) => id && !id.includes('embedding') && !id.includes('aqa') && !id.includes('imagen'));
+        // Prefer flash/newest models first
+        models.sort((a, b) => {
+          const score = (s: string) => (s.includes('flash') ? 20 : 0) + (s.includes('3.') ? 15 : s.includes('2.5') ? 10 : 0);
+          return score(b) - score(a) || a.localeCompare(b);
+        });
+        return { ok: true, models };
+      }
+
+      if (provider === 'ollama') {
+        const base = (cfg.baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+        const resp = await fetchWithTimeout(`${base}/api/tags`, { method: 'GET' }, 8000);
+        if (!resp.ok) throw new Error(`Ollama HTTP ${resp.status}`);
+        const data: any = await resp.json();
+        const models = (data?.models || []).map((m: any) => String(m.name || '')).filter(Boolean);
+        return { ok: true, models };
+      }
+
+      if (provider === 'openai' || provider === 'lmstudio' || provider === 'sakura') {
+        const base = (cfg.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+        const headers: Record<string, string> = {};
+        if (cfg.apiKey?.trim()) headers.Authorization = `Bearer ${cfg.apiKey.trim()}`;
+        const resp = await fetchWithTimeout(`${base}/models`, { method: 'GET', headers }, 12000);
+        if (!resp.ok) throw new Error(`${provider.toUpperCase()} HTTP ${resp.status}: ${await resp.text()}`);
+        const data: any = await resp.json();
+        const models = (data?.data || []).map((m: any) => String(m.id || '')).filter(Boolean).sort();
+        return { ok: true, models };
+      }
+
+      return { ok: true, models: [] };
+    } catch (err: any) {
+      return { ok: false, models: [], error: formatFriendlyProviderError(provider, settings.providers[provider]?.baseUrl, err) };
+    }
+  }
+
   public async testConnection(
     provider: TranslationProviderId,
     settings: AppSettings
@@ -96,7 +156,11 @@ export class TranslationHub {
       if (!sample) throw new Error('Empty translation returned.');
       return { ok: true, sample, latencyMs: Date.now() - start };
     } catch (err: any) {
-      return { ok: false, latencyMs: Date.now() - start, error: err?.message || String(err) };
+      return {
+        ok: false,
+        latencyMs: Date.now() - start,
+        error: formatFriendlyProviderError(provider, settings.providers[provider]?.baseUrl, err),
+      };
     }
   }
 
@@ -213,24 +277,113 @@ export class TranslationHub {
   }
 
   // =========================================================================
-  // 2. BING / EDGE TRANSLATE FREE (No API Key, Native Batching)
+  // 2. BING TRANSLATE FREE (Live Web Session ttranslatev3 — No API Key)
   // =========================================================================
-  private async getBingToken(): Promise<string> {
-    if (this.bingToken && Date.now() < this.bingToken.expiresAt) {
-      return this.bingToken.token;
+  private static readonly BING_UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  private async getBingWebSession(forceRefresh = false): Promise<BingWebSession> {
+    if (!forceRefresh && this.bingSession && Date.now() < this.bingSession.expiresAt) {
+      return this.bingSession;
     }
-    const resp = await fetchWithTimeout('https://edge.microsoft.com/translate/auth', { method: 'GET' }, 12000);
-    if (!resp.ok) throw new Error(`Edge Translate auth failed (${resp.status})`);
-    const token = (await resp.text()).trim();
-    this.bingToken = { token, expiresAt: Date.now() + 8 * 60 * 1000 };
-    return token;
+
+    const page = await fetchWithTimeout(
+      'https://www.bing.com/translator',
+      { method: 'GET', headers: { 'User-Agent': TranslationHub.BING_UA } },
+      15000
+    );
+    if (!page.ok) throw new Error(`Bing Translator page failed (${page.status})`);
+
+    const rawCookies = typeof (page.headers as any).getSetCookie === 'function'
+      ? ((page.headers as any).getSetCookie() as string[])
+      : (page.headers.get('set-cookie') ? [page.headers.get('set-cookie')!] : []);
+    const cookie = rawCookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
+
+    const html = await page.text();
+    const ig = (html.match(/IG:"([^"]+)"/) || [])[1];
+    const iid = (html.match(/data-iid="([^"]+)"/) || [])[1] || 'translator.5023';
+    const helper = html.match(/params_AbusePreventionHelper\s*=\s*\[(\d+),"([^"]+)",(\d+)\]/);
+    if (!ig || !helper) {
+      throw new Error('Không lấy được token phiên từ bing.com/translator.');
+    }
+
+    const lifetimeMs = Math.min(Number(helper[3]) || 600000, 8 * 60 * 1000);
+    this.bingSession = {
+      ig,
+      iid,
+      key: helper[1],
+      token: helper[2],
+      cookie,
+      counter: 1,
+      expiresAt: Date.now() + lifetimeMs - 15000,
+    };
+    return this.bingSession;
   }
 
   private mapBingLang(lang: string): string {
     const norm = (lang || '').trim().toLowerCase();
+    if (!norm || norm === 'auto') return 'auto-detect';
     if (norm === 'zh' || norm === 'zh-cn') return 'zh-Hans';
     if (norm === 'zh-tw' || norm === 'zh-hant') return 'zh-Hant';
     return norm;
+  }
+
+  private async translateSingleBingWeb(
+    text: string,
+    fromLang: string,
+    toLang: string,
+    retry = true
+  ): Promise<string> {
+    const session = await this.getBingWebSession(false);
+    const seq = session.counter++;
+    const url = `https://www.bing.com/ttranslatev3?isVertical=1&&IG=${encodeURIComponent(session.ig)}&IID=${encodeURIComponent(session.iid)}.${seq}`;
+
+    const form = new URLSearchParams({
+      fromLang,
+      text,
+      to: toLang,
+      token: session.token,
+      key: session.key,
+    });
+
+    const resp = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'User-Agent': TranslationHub.BING_UA,
+          Referer: 'https://www.bing.com/translator',
+          ...(session.cookie ? { Cookie: session.cookie } : {}),
+        },
+        body: form.toString(),
+      },
+      16000
+    );
+
+    if (!resp.ok) {
+      this.bingSession = null;
+      if (retry) return this.translateSingleBingWeb(text, fromLang, toLang, false);
+      throw new Error(`Bing Free HTTP ${resp.status}`);
+    }
+
+    const data: any = await resp.json();
+    if (data?.statusCode && data.statusCode !== 200) {
+      this.bingSession = null;
+      if (retry) return this.translateSingleBingWeb(text, fromLang, toLang, false);
+      throw new Error(`Bing Free status ${data.statusCode}`);
+    }
+
+    const translated = data?.[0]?.translations?.[0]?.text;
+    if (typeof translated === 'string' && translated.length > 0) {
+      return translated;
+    }
+
+    if (retry) {
+      this.bingSession = null;
+      return this.translateSingleBingWeb(text, fromLang, toLang, false);
+    }
+    return text;
   }
 
   private async translateWithBingFree(
@@ -238,40 +391,28 @@ export class TranslationHub {
     settings: AppSettings,
     glossary: GlossaryRule[]
   ): Promise<BatchItemOutput[]> {
-    const token = await this.getBingToken();
-    const fromCode = settings.sourceLang && settings.sourceLang !== 'auto' ? this.mapBingLang(settings.sourceLang) : '';
-    const fromParam = fromCode ? `&from=${encodeURIComponent(fromCode)}` : '';
-    const to = this.mapBingLang(settings.targetLang || 'vi');
+    // Prime session once before fanning out concurrent calls
+    await this.getBingWebSession(false);
+    const fromLang = this.mapBingLang(settings.sourceLang || 'ja');
+    const toLang = this.mapBingLang(settings.targetLang || 'vi');
+    const preppedList = items.map((it) => ({ item: it, ...applyPreGlossary(it.masked, glossary) }));
 
-    const preppedList = items.map((it) => applyPreGlossary(it.masked, glossary));
-    const body = preppedList.map((p) => ({ Text: p.text }));
-
-    const url = `https://api-edge.cognitive.microsofttranslator.com/translate?api-version=3.0${fromParam}&to=${encodeURIComponent(to)}`;
-    const resp = await fetchWithTimeout(
-      url,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(body),
-      },
-      18000
-    );
-
-    if (!resp.ok) {
-      this.bingToken = null;
-      throw new Error(`Bing Free HTTP ${resp.status}`);
+    const results: BatchItemOutput[] = [];
+    const concurrency = 6;
+    for (let i = 0; i < preppedList.length; i += concurrency) {
+      const slice = preppedList.slice(i, i + concurrency);
+      const outSlice = await Promise.all(
+        slice.map(async (entry) => {
+          const translated = await this.translateSingleBingWeb(entry.text, fromLang, toLang);
+          return {
+            key: entry.item.key,
+            translated: restorePostGlossary(translated || entry.item.masked, entry.replacements),
+          };
+        })
+      );
+      results.push(...outSlice);
     }
-    const data: any = await resp.json();
-    return items.map((item, idx) => {
-      const rawTrans = data?.[idx]?.translations?.[0]?.text || item.masked;
-      return {
-        key: item.key,
-        translated: restorePostGlossary(rawTrans, preppedList[idx].replacements),
-      };
-    });
+    return results;
   }
 
   // =========================================================================
@@ -339,7 +480,7 @@ export class TranslationHub {
     const systemPrompt = buildLlmSystemPrompt(settings, glossary);
     const userPrompt = buildLlmBatchUserPrompt(items, settings);
     const base = (cfg.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
-    const model = cfg.model || 'gemini-2.0-flash';
+    const model = (cfg.model || 'gemini-3.8-flash').trim().replace(/^models\//, '');
     const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey.trim())}`;
 
     const resp = await fetchWithTimeout(
@@ -393,7 +534,7 @@ export class TranslationHub {
           'anthropic-version': '2023-06-01',
         },
         body: JSON.stringify({
-          model: cfg.model || 'claude-3-5-haiku-latest',
+          model: cfg.model || 'claude-haiku-4-5-20251001',
           max_tokens: 4096,
           temperature: cfg.temperature ?? 0.3,
           system: buildLlmSystemPrompt(settings, glossary),
@@ -699,6 +840,29 @@ export function parseGoogleMultiBatchResponse(data: unknown, expectedCount: numb
     }
   }
   return out;
+}
+
+function formatFriendlyProviderError(
+  provider: TranslationProviderId,
+  baseUrl: string | undefined,
+  err: any
+): string {
+  const msg = String(err?.message || err || 'Unknown error');
+  const isConnErr =
+    msg.toLowerCase().includes('fetch failed') ||
+    msg.includes('ECONNREFUSED') ||
+    msg.includes('AbortError') ||
+    msg.includes('aborted');
+
+  if (isConnErr && (provider === 'ollama' || provider === 'lmstudio' || provider === 'sakura')) {
+    const names: Record<string, string> = {
+      ollama: 'Ollama (cổng mặc định 11434 — cài từ ollama.com rồi chạy: ollama run qwen2.5:7b)',
+      lmstudio: 'LM Studio (mở LM Studio → tab Developer → bấm Start Server ở cổng 1234)',
+      sakura: 'SakuraLLM / llama-server (chạy local server ở cổng 8080 trước khi test)',
+    };
+    return `Không kết nối được tới server AI Offline tại ${baseUrl || 'localhost'}. Bạn cần cài và bật ${names[provider]} trên máy trước!`;
+  }
+  return msg;
 }
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {

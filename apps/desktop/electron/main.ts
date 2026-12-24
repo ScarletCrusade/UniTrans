@@ -312,11 +312,11 @@ function registerIpcHandlers(): void {
   });
 
   // === Deep Managed Stat Scanner & Editor (Better than Cheat Engine!) ===
-  ipcMain.handle('stats:search', (_ev, gameId: string, params: { query: string; preset: string; includeUi: boolean; maxResults?: number }) =>
+  ipcMain.handle('stats:search', (_ev, gameId: string, params: { query: string; preset: string; includeUi: boolean; hideConfigs?: boolean; maxResults?: number }) =>
     bridge.sendRpc(gameId, { type: 'stat_search', ...params }, 20000)
   );
 
-  ipcMain.handle('stats:scan-first', (_ev, gameId: string, params: { mode: string; value: string; valueMax?: string; valueType: string; includeUi: boolean }) =>
+  ipcMain.handle('stats:scan-first', (_ev, gameId: string, params: { mode: string; value: string; valueMax?: string; valueType: string; includeUi: boolean; hideConfigs?: boolean }) =>
     bridge.sendRpc(gameId, { type: 'stat_scan_first', ...params }, 25000)
   );
 
@@ -419,6 +419,10 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('settings:test-provider', (_ev, provider: TranslationProviderId, settings: AppSettings) =>
     translationHub.testConnection(provider, settings)
+  );
+
+  ipcMain.handle('settings:list-models', (_ev, provider: TranslationProviderId, settings: AppSettings) =>
+    translationHub.listModels(provider, settings)
   );
 }
 

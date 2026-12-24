@@ -30,9 +30,9 @@ export function createDefaultSettings(): AppSettings {
     providers: {
       google_free: { apiKey: '', baseUrl: 'https://translate.googleapis.com', model: 'gtx', temperature: 0.2 },
       bing_free: { apiKey: '', baseUrl: 'https://api-edge.cognitive.microsofttranslator.com', model: 'edge', temperature: 0.2 },
-      gemini: { apiKey: '', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash', temperature: 0.3 },
+      gemini: { apiKey: '', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-3.8-flash', temperature: 0.3 },
       openai: { apiKey: '', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', temperature: 0.3 },
-      claude: { apiKey: '', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-3-5-haiku-latest', temperature: 0.3 },
+      claude: { apiKey: '', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-haiku-4-5-20251001', temperature: 0.3 },
       deepl: { apiKey: '', baseUrl: 'https://api-free.deepl.com/v2', model: 'default', temperature: 0.2 },
       ollama: { apiKey: '', baseUrl: 'http://127.0.0.1:11434', model: 'qwen2.5:7b', temperature: 0.3 },
       lmstudio: { apiKey: 'lm-studio', baseUrl: 'http://127.0.0.1:1234/v1', model: 'local-model', temperature: 0.3 },
@@ -69,7 +69,7 @@ export class ProfileStore {
     }
     try {
       const raw = JSON.parse(fs.readFileSync(this.settingsPath, 'utf-8'));
-      return {
+      const merged: AppSettings = {
         ...defaults,
         ...raw,
         providers: {
@@ -77,6 +77,13 @@ export class ProfileStore {
           ...(raw.providers || {}),
         },
       };
+      // Auto-migrate retired Gemini models so existing users don't hit 404
+      const retiredGemini = ['gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-pro'];
+      if (retiredGemini.includes((merged.providers.gemini?.model || '').trim())) {
+        merged.providers.gemini = { ...merged.providers.gemini, model: 'gemini-3.8-flash' };
+        this.saveSettings(merged);
+      }
+      return merged;
     } catch {
       return defaults;
     }

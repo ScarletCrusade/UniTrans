@@ -17,14 +17,61 @@ namespace UniTrans.Mono.Inspector
         private static readonly string[] IgnoredAssemblyPrefixes =
         {
             "mscorlib", "System", "Microsoft.", "Mono.", "UnityEngine", "Unity.",
-            "UnityEditor", "BepInEx", "0Harmony", "HarmonyX", "MonoMod", "UniTrans", "netstandard"
+            "UnityEditor", "BepInEx", "0Harmony", "HarmonyX", "MonoMod", "UniTrans", "netstandard",
+            "spine-", "Spine", "DOTween", "Newtonsoft", "UniTask", "Sirenix", "I2.", "TextMeshPro"
         };
 
         public IEnumerable<RootObjectDescriptor> EnumerateRoots(bool includeUi)
         {
             var seenInstances = new HashSet<int>();
 
-            // 1. Static classes & static singletons in game assemblies (Assembly-CSharp, etc.)
+            // 1. DontDestroyOnLoad MonoBehaviours FIRST (highest probability of real GameManager / SaveManager / PlayerData!)
+            foreach (var mb in GetDontDestroyOnLoadMonoBehaviours())
+            {
+                if (mb == null) continue;
+                int iid = mb.GetInstanceID();
+                if (!seenInstances.Add(iid)) continue;
+                var type = mb.GetType();
+                if (!includeUi && (IsUnityEngineType(type) || PresetKeywords.IsHeavyNonGameplayType(type))) continue;
+                if (type.Namespace != null && type.Namespace.StartsWith("UniTrans", StringComparison.Ordinal)) continue;
+
+                yield return new RootObjectDescriptor
+                {
+                    Name = $"{mb.gameObject.name}.{type.Name}",
+                    RootKind = "DontDestroyOnLoad",
+                    SceneName = "DontDestroyOnLoad",
+                    Instance = mb
+                };
+            }
+
+            // 2. Active scene MonoBehaviours (game controllers, player controllers, save managers)
+            MonoBehaviour[] allBehaviours;
+            try { allBehaviours = UnityEngine.Object.FindObjectsOfType<MonoBehaviour>(); }
+            catch { allBehaviours = Array.Empty<MonoBehaviour>(); }
+
+            for (int i = 0; i < allBehaviours.Length; i++)
+            {
+                var mb = allBehaviours[i];
+                if (mb == null) continue;
+                int iid = mb.GetInstanceID();
+                if (!seenInstances.Add(iid)) continue;
+                var type = mb.GetType();
+                if (!includeUi && (IsUnityEngineType(type) || PresetKeywords.IsHeavyNonGameplayType(type))) continue;
+                if (type.Namespace != null && type.Namespace.StartsWith("UniTrans", StringComparison.Ordinal)) continue;
+
+                string sceneName = "";
+                try { sceneName = mb.gameObject.scene.name ?? ""; } catch { }
+
+                yield return new RootObjectDescriptor
+                {
+                    Name = $"{mb.gameObject.name}.{type.Name}",
+                    RootKind = "Scene",
+                    SceneName = sceneName,
+                    Instance = mb
+                };
+            }
+
+            // 3. Static classes & Singleton<T> subclasses in game assemblies (Assembly-CSharp, etc.)
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
             {
                 var asmName = asm.GetName().Name ?? string.Empty;
@@ -41,15 +88,23 @@ namespace UniTrans.Mono.Inspector
                     var t = types[i];
                     if (t == null || t.IsGenericTypeDefinition || t.IsEnum || t.IsInterface) continue;
                     if (t.Name.StartsWith("<", StringComparison.Ordinal)) continue;
+                    if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(t)) continue;
 
-                    FieldInfo[] staticFields;
+                    // Check flattened static fields & static properties (catches Singleton<MySaveManager>.Instance!)
+                    bool hasStaticMembers = false;
                     try
                     {
-                        staticFields = t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly);
+                        var sf = t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.FlattenHierarchy);
+                        if (sf.Length > 0) hasStaticMembers = true;
+                        else
+                        {
+                            var sp = t.GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.FlattenHierarchy);
+                            if (sp.Length > 0) hasStaticMembers = true;
+                        }
                     }
                     catch { continue; }
 
-                    if (staticFields.Length > 0)
+                    if (hasStaticMembers)
                     {
                         yield return new RootObjectDescriptor
                         {
@@ -62,53 +117,7 @@ namespace UniTrans.Mono.Inspector
                 }
             }
 
-            // 2. DontDestroyOnLoad MonoBehaviours (where GameManager / SaveManager / PlayerData usually live!)
-            foreach (var mb in GetDontDestroyOnLoadMonoBehaviours())
-            {
-                if (mb == null) continue;
-                int iid = mb.GetInstanceID();
-                if (!seenInstances.Add(iid)) continue;
-                var type = mb.GetType();
-                if (!includeUi && IsUnityEngineType(type)) continue;
-                if (type.Namespace != null && type.Namespace.StartsWith("UniTrans", StringComparison.Ordinal)) continue;
-
-                yield return new RootObjectDescriptor
-                {
-                    Name = $"{mb.gameObject.name}.{type.Name}",
-                    RootKind = "DontDestroyOnLoad",
-                    SceneName = "DontDestroyOnLoad",
-                    Instance = mb
-                };
-            }
-
-            // 3. Active scene MonoBehaviours
-            MonoBehaviour[] allBehaviours;
-            try { allBehaviours = UnityEngine.Object.FindObjectsOfType<MonoBehaviour>(); }
-            catch { allBehaviours = Array.Empty<MonoBehaviour>(); }
-
-            for (int i = 0; i < allBehaviours.Length; i++)
-            {
-                var mb = allBehaviours[i];
-                if (mb == null) continue;
-                int iid = mb.GetInstanceID();
-                if (!seenInstances.Add(iid)) continue;
-                var type = mb.GetType();
-                if (!includeUi && IsUnityEngineType(type)) continue;
-                if (type.Namespace != null && type.Namespace.StartsWith("UniTrans", StringComparison.Ordinal)) continue;
-
-                string sceneName = "";
-                try { sceneName = mb.gameObject.scene.name ?? ""; } catch { }
-
-                yield return new RootObjectDescriptor
-                {
-                    Name = $"{mb.gameObject.name}.{type.Name}",
-                    RootKind = "Scene",
-                    SceneName = sceneName,
-                    Instance = mb
-                };
-            }
-
-            // 4. Loaded ScriptableObjects from game assemblies (SaveData / Status / Heroine tables)
+            // 4. Loaded ScriptableObjects from game assemblies (excluding Spine/Atlas/TMP/Graphic assets!)
             ScriptableObject[] allSos;
             try { allSos = Resources.FindObjectsOfTypeAll<ScriptableObject>(); }
             catch { allSos = Array.Empty<ScriptableObject>(); }
@@ -119,6 +128,7 @@ namespace UniTrans.Mono.Inspector
                 if (so == null) continue;
                 var type = so.GetType();
                 if (IsIgnoredAssembly(type.Assembly.GetName().Name ?? "")) continue;
+                if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(type)) continue;
                 if (!seenInstances.Add(so.GetInstanceID())) continue;
 
                 yield return new RootObjectDescriptor

@@ -316,16 +316,13 @@ namespace UniTrans.IL2CPP
                     break;
                 case "stat_search":
                 {
-                    var items = Inspector.SearchByName(
+                    var res = Inspector.SearchByNameDetailed(
                         msg.GetString("query", ""),
                         msg.GetString("preset", ""),
                         msg.GetBool("includeUi", false),
+                        msg.GetBool("hideConfigs", true),
                         msg.GetInt("maxResults", 150));
-                    Ipc.SendResponse(reqId, true, new Dictionary<string, object>
-                    {
-                        ["totalMatches"] = items.Count,
-                        ["items"] = items
-                    });
+                    Ipc.SendResponse(reqId, true, res);
                     break;
                 }
                 case "stat_scan_first":
@@ -335,7 +332,8 @@ namespace UniTrans.IL2CPP
                         msg.GetString("value", ""),
                         msg.GetString("valueMax", ""),
                         msg.GetString("valueType", "all"),
-                        msg.GetBool("includeUi", false));
+                        msg.GetBool("includeUi", false),
+                        msg.GetBool("hideConfigs", true));
                     Ipc.SendResponse(reqId, true, res);
                     break;
                 }

@@ -81,6 +81,30 @@ namespace UniTrans.Tests
         }
     }
 
+    // Simulated Unity generic Singleton<T> pattern (used by 80% of Unity games!)
+    public class GenericSingleton<T> where T : class
+    {
+        private static T _instance;
+        public static T Instance => _instance;
+        public static void SetInstance(T val) => _instance = val;
+    }
+
+    public sealed class PlayerWalletManager : GenericSingleton<PlayerWalletManager>
+    {
+        public int coin = 300;
+        public int charm = 50;
+    }
+
+    public sealed class FakeConfigHolder
+    {
+        public int Number = 300;
+    }
+
+    public sealed class FakeStaticConfigs
+    {
+        public static FakeConfigHolder config_NewsInfo = new FakeConfigHolder();
+    }
+
     public sealed class FakeRuntimeBridge : IRuntimeBridge
     {
         public readonly List<RootObjectDescriptor> Roots = new List<RootObjectDescriptor>();
@@ -255,6 +279,49 @@ namespace UniTrans.Tests
             Assert.True(okInvoke, errInvoke);
             Assert.Equal("UNLOCKED", ret);
             Assert.Equal(1, saveData.Flags["cg_unlock_01"]);
+        }
+        [Fact]
+        public void ManagedInspector_FindsGenericSingletonInstance_AndFiltersConfigTablesAndSpineAtlas()
+        {
+            var wallet = new PlayerWalletManager { coin = 300, charm = 50 };
+            PlayerWalletManager.SetInstance(wallet);
+
+            var bridge = new FakeRuntimeBridge();
+            bridge.Roots.Add(new RootObjectDescriptor
+            {
+                Name = "PlayerWalletManager",
+                RootKind = "Static",
+                SceneName = "Global",
+                StaticType = typeof(PlayerWalletManager)
+            });
+            bridge.Roots.Add(new RootObjectDescriptor
+            {
+                Name = "b",
+                RootKind = "Static",
+                SceneName = "Global",
+                StaticType = typeof(FakeStaticConfigs)
+            });
+
+            var engine = new ManagedInspectorEngine(bridge);
+
+            // FirstScan for 300 with hideConfigs=true must find PlayerWalletManager.coin AND skip b.config_NewsInfo!
+            var scanRes = engine.FirstScan("exact", "300", "", "numeric", includeUi: false, hideConfigs: true);
+            var items = scanRes["items"] as List<object>;
+            Assert.NotNull(items);
+            Assert.Single(items);
+
+            var hit = items[0] as Dictionary<string, object>;
+            Assert.Contains("coin", hit["path"].ToString());
+            Assert.Equal("SAVE_DATA", hit["category"].ToString());
+
+            // Verify writing modifies the live Singleton<T>.Instance directly!
+            var (ok, err, _) = engine.WriteValue(hit["id"].ToString(), "99999", useSetter: true);
+            Assert.True(ok, err);
+            Assert.Equal(99999, PlayerWalletManager.Instance.coin);
+
+            // Verify SpineAtlasAsset named "player_ron_Atlas" is NOT misclassified as SAVE_DATA
+            var (cat, _) = PresetKeywords.Classify("Spine.Unity.SpineAtlasAsset", "Assembly-CSharp", "player_ron_rest_Atlas(SpineAtlasAsset).atlas.regions[29].offsetX");
+            Assert.Equal("UI_DISPLAY", cat);
         }
     }
 }
