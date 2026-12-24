@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileCode2,
   Save,
@@ -9,6 +9,11 @@ import {
   FolderOpen,
   Plus,
   Check,
+  Search,
+  Lock,
+  Table2,
+  Code2,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   ConnectedGameStatus,
@@ -25,6 +30,92 @@ interface Props {
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
+interface FlatSaveField {
+  pathSegments: Array<string | number>;
+  pathLabel: string;
+  kind: 'number' | 'boolean' | 'string' | 'encrypted' | 'blob';
+  value: any;
+  rawPreview?: string;
+}
+
+function isEncryptedWrapperObject(val: any): boolean {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const keys = Object.keys(val);
+  if (keys.length === 2 && keys.includes('v0') && keys.includes('v1') && typeof val.v0 === 'number' && typeof val.v1 === 'number') {
+    return true; // TE.TEInt / XOR-pair encrypted struct
+  }
+  if (keys.includes('hiddenValue') && (keys.includes('currentCryptoKey') || keys.includes('fakeValue'))) {
+    return true; // ACTk ObscuredInt / ObscuredFloat / ObscuredString
+  }
+  return false;
+}
+
+function flattenSaveJson(root: any): FlatSaveField[] {
+  const out: FlatSaveField[] = [];
+  const walk = (node: any, segs: Array<string | number>, label: string, depth: number) => {
+    if (out.length >= 600 || depth > 8) return;
+    if (node === null || node === undefined) return;
+
+    if (typeof node === 'number' || typeof node === 'boolean') {
+      out.push({ pathSegments: segs, pathLabel: label, kind: typeof node as 'number' | 'boolean', value: node });
+      return;
+    }
+    if (typeof node === 'string') {
+      if (node.length > 300) {
+        out.push({
+          pathSegments: segs,
+          pathLabel: label,
+          kind: 'blob',
+          value: node,
+          rawPreview: `[String ${node.length} chars — thumbnail/blob]`,
+        });
+      } else {
+        out.push({ pathSegments: segs, pathLabel: label, kind: 'string', value: node });
+      }
+      return;
+    }
+    if (isEncryptedWrapperObject(node)) {
+      out.push({
+        pathSegments: segs,
+        pathLabel: label,
+        kind: 'encrypted',
+        value: node,
+        rawPreview: JSON.stringify(node),
+      });
+      return;
+    }
+    if (Array.isArray(node)) {
+      const limit = Math.min(node.length, 40);
+      for (let i = 0; i < limit; i++) {
+        walk(node[i], [...segs, i], `${label}[${i}]`, depth + 1);
+      }
+      return;
+    }
+    if (typeof node === 'object') {
+      for (const [k, v] of Object.entries(node)) {
+        const nextLabel = label ? `${label}.${k}` : k;
+        walk(v, [...segs, k], nextLabel, depth + 1);
+      }
+    }
+  };
+  walk(root, [], '', 0);
+  return out;
+}
+
+function setByPathSegments(root: any, segs: Array<string | number>, newValue: any): any {
+  if (segs.length === 0) return newValue;
+  const clone = Array.isArray(root) ? [...root] : { ...root };
+  let cur: any = clone;
+  for (let i = 0; i < segs.length - 1; i++) {
+    const key = segs[i];
+    const next = cur[key];
+    cur[key] = Array.isArray(next) ? [...next] : { ...next };
+    cur = cur[key];
+  }
+  cur[segs[segs.length - 1]] = newValue;
+  return clone;
+}
+
 export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) => {
   const { t } = useI18n();
   const [subTab, setSubTab] = useState<'files' | 'playerprefs' | 'backups'>('files');
@@ -32,6 +123,8 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
   const [selectedFile, setSelectedFile] = useState<SaveFileInfo | null>(null);
   const [fileContent, setFileContent] = useState('');
   const [fileFormat, setFileFormat] = useState<SaveFileInfo['format']>('text');
+  const [editorMode, setEditorMode] = useState<'visual' | 'raw'>('visual');
+  const [fieldSearch, setFieldSearch] = useState('');
   const [backups, setBackups] = useState<SaveBackupInfo[]>([]);
   const [prefs, setPrefs] = useState<PlayerPrefEntry[]>([]);
   const [prefDrafts, setPrefDrafts] = useState<Record<string, string>>({});
@@ -57,8 +150,38 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
   useEffect(() => {
     setSelectedFile(null);
     setFileContent('');
+    setFieldSearch('');
     loadData();
   }, [game?.id]);
+
+  const parsedJson = useMemo(() => {
+    if (fileFormat !== 'json' && fileFormat !== 'gzip-json') return null;
+    try {
+      return JSON.parse(fileContent);
+    } catch {
+      return null;
+    }
+  }, [fileContent, fileFormat]);
+
+  const flatFields = useMemo(() => {
+    if (!parsedJson) return [];
+    return flattenSaveJson(parsedJson);
+  }, [parsedJson]);
+
+  const filteredFields = useMemo(() => {
+    const q = fieldSearch.trim().toLowerCase();
+    if (!q) return flatFields;
+    return flatFields.filter(
+      (f) =>
+        f.pathLabel.toLowerCase().includes(q) ||
+        String(f.value ?? '').toLowerCase().includes(q)
+    );
+  }, [flatFields, fieldSearch]);
+
+  const hasEncryptedFields = useMemo(
+    () => flatFields.some((f) => f.kind === 'encrypted'),
+    [flatFields]
+  );
 
   const openSaveFile = async (file: SaveFileInfo) => {
     try {
@@ -66,9 +189,25 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
       setSelectedFile(file);
       setFileFormat(res.format);
       setFileContent(res.content);
+      setFieldSearch('');
+      setEditorMode(res.format === 'json' || res.format === 'gzip-json' ? 'visual' : 'raw');
     } catch (err: any) {
       onNotify(err?.message || 'Could not read save file.', 'error');
     }
+  };
+
+  const handleVisualFieldChange = (field: FlatSaveField, rawInput: string) => {
+    if (!parsedJson) return;
+    let typedVal: any = rawInput;
+    if (field.kind === 'number') {
+      const n = Number(rawInput);
+      if (Number.isNaN(n)) return;
+      typedVal = n;
+    } else if (field.kind === 'boolean') {
+      typedVal = rawInput === 'true';
+    }
+    const updated = setByPathSegments(parsedJson, field.pathSegments, typedVal);
+    setFileContent(JSON.stringify(updated, null, 2));
   };
 
   const handleSaveFile = async () => {
@@ -128,6 +267,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
   }
 
   const saveFolder = liveStatus?.persistentDataPath || game.persistentDataPath;
+  const canUseVisual = (fileFormat === 'json' || fileFormat === 'gzip-json') && parsedJson !== null;
 
   return (
     <div className="space-y-4">
@@ -207,30 +347,125 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
           <div className="glass-card rounded-xl lg:col-span-8 p-4 flex flex-col gap-3">
             {selectedFile ? (
               <>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <p className="truncate font-mono text-xs font-bold text-white">{selectedFile.path}</p>
                     <p className="text-[11px] text-slate-400">
                       {t('formatLabel')}: <b>{fileFormat}</b> — {t('autoBackupHint')}
                     </p>
                   </div>
-                  <button
-                    disabled={!selectedFile.editable}
-                    onClick={handleSaveFile}
-                    className="btn-primary text-xs"
-                  >
-                    <Save className="h-4 w-4" />
-                    {t('saveWithBackupBtn')}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {canUseVisual && (
+                      <div className="flex rounded-lg bg-surface-900 p-0.5 border border-slate-800 text-xs">
+                        <button
+                          onClick={() => setEditorMode('visual')}
+                          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                            editorMode === 'visual' ? 'bg-accent-500 text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <Table2 className="h-3.5 w-3.5" />
+                          {t('saveViewVisual')}
+                        </button>
+                        <button
+                          onClick={() => setEditorMode('raw')}
+                          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                            editorMode === 'raw' ? 'bg-accent-500 text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <Code2 className="h-3.5 w-3.5" />
+                          {t('saveViewRaw')}
+                        </button>
+                      </div>
+                    )}
+                    <button
+                      disabled={!selectedFile.editable}
+                      onClick={handleSaveFile}
+                      className="btn-primary text-xs"
+                    >
+                      <Save className="h-4 w-4" />
+                      {t('saveWithBackupBtn')}
+                    </button>
+                  </div>
                 </div>
 
-                <textarea
-                  value={fileContent}
-                  onChange={(e) => setFileContent(e.target.value)}
-                  readOnly={!selectedFile.editable}
-                  className="input-dark flex-1 min-h-[420px] font-mono text-xs leading-relaxed"
-                  spellCheck={false}
-                />
+                {hasEncryptedFields && (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-100 flex items-start gap-2.5">
+                    <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+                    <span>{t('saveEncryptedBanner')}</span>
+                  </div>
+                )}
+
+                {canUseVisual && editorMode === 'visual' ? (
+                  <div className="flex flex-col gap-2.5 flex-1">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+                      <input
+                        value={fieldSearch}
+                        onChange={(e) => setFieldSearch(e.target.value)}
+                        placeholder={t('saveSearchPlaceholder')}
+                        className="input-dark pl-9 text-xs"
+                      />
+                    </div>
+
+                    <div className="max-h-[420px] overflow-y-auto rounded-lg border border-slate-800 divide-y divide-slate-800/70 bg-surface-950/60">
+                      {filteredFields.map((field) => (
+                        <div
+                          key={field.pathLabel}
+                          className="grid grid-cols-1 md:grid-cols-12 gap-2 px-3 py-2 items-center hover:bg-surface-800/30"
+                        >
+                          <div className="md:col-span-7 min-w-0">
+                            <p className="truncate font-mono text-xs text-slate-200" title={field.pathLabel}>
+                              {field.pathLabel}
+                            </p>
+                            {field.kind === 'encrypted' && (
+                              <span className="inline-flex items-center gap-1 mt-0.5 rounded bg-rose-500/20 border border-rose-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
+                                <Lock className="h-2.5 w-2.5" />
+                                {t('saveEncryptedBadge')}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="md:col-span-5">
+                            {field.kind === 'encrypted' ? (
+                              <div className="text-[11px] text-amber-200/90 font-mono truncate" title={field.rawPreview}>
+                                {field.rawPreview}
+                                <p className="font-sans text-[10px] text-slate-400 truncate">
+                                  {t('saveEncryptedFieldHint')}
+                                </p>
+                              </div>
+                            ) : field.kind === 'blob' ? (
+                              <span className="font-mono text-[11px] text-slate-500">{field.rawPreview}</span>
+                            ) : field.kind === 'boolean' ? (
+                              <select
+                                value={String(field.value)}
+                                onChange={(e) => handleVisualFieldChange(field, e.target.value)}
+                                className="input-dark py-1 text-xs font-mono text-emerald-300"
+                              >
+                                <option value="true">true</option>
+                                <option value="false">false</option>
+                              </select>
+                            ) : (
+                              <input
+                                type={field.kind === 'number' ? 'number' : 'text'}
+                                value={String(field.value)}
+                                onChange={(e) => handleVisualFieldChange(field, e.target.value)}
+                                className="input-dark py-1 font-mono text-xs text-emerald-300"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <textarea
+                    value={fileContent}
+                    onChange={(e) => setFileContent(e.target.value)}
+                    readOnly={!selectedFile.editable}
+                    className="input-dark flex-1 min-h-[420px] font-mono text-xs leading-relaxed"
+                    spellCheck={false}
+                  />
+                )}
               </>
             ) : (
               <div className="flex-1 min-h-[360px] flex items-center justify-center text-sm text-slate-400">

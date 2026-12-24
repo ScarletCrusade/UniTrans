@@ -61,15 +61,59 @@ namespace UniTrans.Mono
 
             _harmony = new Harmony("com.unitrans.studio.mono.hooks");
             _textHooks.Install(_harmony);
+            EnsureRunInBackground(_harmony);
 
             SceneManager.sceneLoaded += OnSceneLoaded;
             _ipc.Start();
 
-            Logger.LogInfo($"UniTrans Studio Mono v1.0.0 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}");
+            Logger.LogInfo($"UniTrans Studio Mono v1.2.2 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}, runInBackground={Application.runInBackground}");
+        }
+
+        private void EnsureRunInBackground(Harmony harmony)
+        {
+            try { Application.runInBackground = true; } catch { }
+            try
+            {
+                var setter = typeof(Application).GetProperty("runInBackground", BindingFlags.Public | BindingFlags.Static)?.GetSetMethod();
+                if (setter != null)
+                {
+                    harmony.Patch(setter, prefix: new HarmonyMethod(typeof(UniTransMonoPlugin), nameof(Prefix_KeepRunInBackground)));
+                }
+            }
+            catch
+            {
+                // Some Mono builds disallow detouring internal calls; OnApplicationFocus + Update still enforce it.
+            }
+        }
+
+        private static void Prefix_KeepRunInBackground(ref bool value)
+        {
+            value = true;
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            try
+            {
+                if (!Application.runInBackground)
+                    Application.runInBackground = true;
+            }
+            catch { }
+        }
+
+        private void OnApplicationPause(bool pauseStatus)
+        {
+            try
+            {
+                if (!Application.runInBackground)
+                    Application.runInBackground = true;
+            }
+            catch { }
         }
 
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            try { if (!Application.runInBackground) Application.runInBackground = true; } catch { }
             _sweepTimer = 0.25f; // trigger almost immediate sweep right after scene initializes
         }
 
@@ -77,36 +121,52 @@ namespace UniTrans.Mono
         {
             float dt = Time.unscaledDeltaTime;
 
+            // Keep Unity running while user switches to UniTrans Studio window so IPC never pauses/times out!
+            try
+            {
+                if (!Application.runInBackground)
+                    Application.runInBackground = true;
+            }
+            catch { }
+
             // Hotkeys
-            if (Input.GetKeyDown(KeyCode.F8))
-                _config.OverlayVisible = !_config.OverlayVisible;
-
-            if ((Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt)) && Input.GetKeyDown(KeyCode.T))
+            try
             {
-                _config.TranslationEnabled = !_config.TranslationEnabled;
-                _textHooks.RefreshAllTrackedDisplay();
-                Logger.LogInfo($"[UniTrans] Translation toggled: {_config.TranslationEnabled}");
-            }
+                if (Input.GetKeyDown(KeyCode.F8))
+                    _config.OverlayVisible = !_config.OverlayVisible;
 
-            if ((Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt)) && Input.GetKeyDown(KeyCode.R))
-            {
-                _textHooks.SweepActiveSceneTexts();
-                Logger.LogInfo("[UniTrans] Forced UI sweep completed.");
-            }
+                if ((Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt)) && Input.GetKeyDown(KeyCode.T))
+                {
+                    _config.TranslationEnabled = !_config.TranslationEnabled;
+                    _textHooks.RefreshAllTrackedDisplay();
+                    Logger.LogInfo($"[UniTrans] Translation toggled: {_config.TranslationEnabled}");
+                }
 
-            // 1. Drain IPC commands from Desktop App on Unity main thread
+                if ((Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt)) && Input.GetKeyDown(KeyCode.R))
+                {
+                    _textHooks.SweepActiveSceneTexts();
+                    Logger.LogInfo("[UniTrans] Forced UI sweep completed.");
+                }
+            }
+            catch { }
+
+            // 1. Drain IPC commands from Desktop App on Unity main thread (ALWAYS runs even if another subsystem throws)
             _ipc.DrainIncoming(HandleIpcCommand, 24);
 
             // 2. Tick typewriter debouncer & dispatch micro-batched translation requests
-            _textHooks.Tick();
-            DispatchTranslationBatch();
+            try
+            {
+                _textHooks.Tick();
+                DispatchTranslationBatch();
+            }
+            catch { }
 
             // 3. Fast periodic scene text sweep (catches static prefabs & newly opened menus)
             _sweepTimer += dt;
             if (_sweepTimer >= 0.32f)
             {
                 _sweepTimer = 0f;
-                _textHooks.SweepActiveSceneTexts();
+                try { _textHooks.SweepActiveSceneTexts(); } catch { }
             }
 
             // 4. Apply frozen/locked stats smoothly
@@ -114,7 +174,7 @@ namespace UniTrans.Mono
             if (_freezeTimer >= 0.1f)
             {
                 _freezeTimer = 0f;
-                _inspector.TickFreezes();
+                try { _inspector.TickFreezes(); } catch { }
             }
 
             // 5. Heartbeat telemetry to Desktop App
@@ -140,7 +200,7 @@ namespace UniTrans.Mono
             if (_saveCacheTimer >= 15.0f)
             {
                 _saveCacheTimer = 0f;
-                _cache.SaveToDisk();
+                try { _cache.SaveToDisk(); } catch { }
             }
         }
 
@@ -296,6 +356,7 @@ namespace UniTrans.Mono
                     var hideConfigs = msg.GetBool("hideConfigs", true);
                     var maxResults = msg.GetInt("maxResults", 150);
                     var res = _inspector.SearchByNameDetailed(query, preset, includeUi, hideConfigs, maxResults);
+                    Logger.LogInfo($"[StatScanner] search(q='{query}', preset='{preset}') -> {res.GetInt("returned")}/{res.GetInt("totalMatches")} in {res.GetInt("elapsedMs")}ms ({res.GetInt("scannedNodes")} nodes)");
                     _ipc.SendResponse(reqId, true, res);
                     break;
                 }
@@ -309,6 +370,7 @@ namespace UniTrans.Mono
                     var includeUi = msg.GetBool("includeUi", false);
                     var hideConfigs = msg.GetBool("hideConfigs", true);
                     var res = _inspector.FirstScan(mode, val, valMax, valType, includeUi, hideConfigs);
+                    Logger.LogInfo($"[StatScanner] first_scan(mode='{mode}', val='{val}', type='{valType}') -> {res.GetInt("totalMatches")} matches in {res.GetInt("elapsedMs")}ms ({res.GetInt("scannedNodes")} nodes)");
                     _ipc.SendResponse(reqId, true, res);
                     break;
                 }

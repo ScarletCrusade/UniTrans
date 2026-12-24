@@ -9,8 +9,9 @@ namespace UniTrans.Mono.Inspector
 {
     /// <summary>
     /// Unity Mono Runtime Bridge for ManagedInspectorEngine:
-    /// Discovers static game managers, DontDestroyOnLoad singletons, active scene MonoBehaviours,
-    /// and loaded ScriptableObjects so stat edits persist directly to game state and save files.
+    /// Discovers static game managers (including private static Singleton&lt;T&gt;._instance base fields),
+    /// DontDestroyOnLoad singletons, active scene MonoBehaviours, and loaded ScriptableObjects
+    /// sorted by gameplay/save-data priority so SaveMgr/Global/PlayerData are ALWAYS scanned first!
     /// </summary>
     public sealed class MonoRuntimeBridge : IRuntimeBridge
     {
@@ -26,8 +27,19 @@ namespace UniTrans.Mono.Inspector
         public IEnumerable<RootObjectDescriptor> EnumerateRoots(bool includeUi)
         {
             var seenInstances = new HashSet<int>();
+            var tier0 = new List<RootObjectDescriptor>(); // SaveMgr, Global, PlayerData, Wallet, Inventory...
+            var tier1 = new List<RootObjectDescriptor>(); // Normal gameplay scripts & singletons
+            var tier2 = new List<RootObjectDescriptor>(); // Noisy infra managers (Language, Audio, Event, UI...)
 
-            // 1. DontDestroyOnLoad MonoBehaviours FIRST (highest probability of real GameManager / SaveManager / PlayerData!)
+            void AddByTier(RootObjectDescriptor desc, string typeHint)
+            {
+                int tier = PresetKeywords.GetRootScanTier(typeHint);
+                if (tier == 0) tier0.Add(desc);
+                else if (tier == 1) tier1.Add(desc);
+                else tier2.Add(desc);
+            }
+
+            // 1. DontDestroyOnLoad MonoBehaviours (SaveMgr, Global, PlayerData singletons live here!)
             foreach (var mb in GetDontDestroyOnLoadMonoBehaviours())
             {
                 if (mb == null) continue;
@@ -37,16 +49,17 @@ namespace UniTrans.Mono.Inspector
                 if (!includeUi && (IsUnityEngineType(type) || PresetKeywords.IsHeavyNonGameplayType(type))) continue;
                 if (type.Namespace != null && type.Namespace.StartsWith("UniTrans", StringComparison.Ordinal)) continue;
 
-                yield return new RootObjectDescriptor
+                var desc = new RootObjectDescriptor
                 {
                     Name = $"{mb.gameObject.name}.{type.Name}",
                     RootKind = "DontDestroyOnLoad",
                     SceneName = "DontDestroyOnLoad",
                     Instance = mb
                 };
+                AddByTier(desc, $"{mb.gameObject.name}.{type.FullName}");
             }
 
-            // 2. Active scene MonoBehaviours (game controllers, player controllers, save managers)
+            // 2. Active scene MonoBehaviours
             MonoBehaviour[] allBehaviours;
             try { allBehaviours = UnityEngine.Object.FindObjectsOfType<MonoBehaviour>(); }
             catch { allBehaviours = Array.Empty<MonoBehaviour>(); }
@@ -64,20 +77,18 @@ namespace UniTrans.Mono.Inspector
                 string sceneName = "";
                 try { sceneName = mb.gameObject.scene.name ?? ""; } catch { }
 
-                yield return new RootObjectDescriptor
+                var desc = new RootObjectDescriptor
                 {
                     Name = $"{mb.gameObject.name}.{type.Name}",
                     RootKind = "Scene",
                     SceneName = sceneName,
                     Instance = mb
                 };
+                AddByTier(desc, $"{mb.gameObject.name}.{type.FullName}");
             }
 
-            // 3. Static classes & Singleton<T> subclasses — prioritize Save/Data/Global/Manager classes FIRST
-            // so core SaveMgr/PlayerData singletons are ALWAYS scanned in the first few milliseconds!
-            var highPriorityStatics = new List<RootObjectDescriptor>();
-            var normalStatics = new List<RootObjectDescriptor>();
-
+            // 3. Static classes & Singleton<T> subclasses — walk BaseType hierarchy explicitly so
+            // PRIVATE static fields on generic base classes (like TE.Singleton<SaveMgr>._instance) are NEVER missed!
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
             {
                 var asmName = asm.GetName().Name ?? string.Empty;
@@ -96,18 +107,7 @@ namespace UniTrans.Mono.Inspector
                     if (t.Name.Contains("<") || t.Name.StartsWith("Steam", StringComparison.OrdinalIgnoreCase)) continue;
                     if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(t)) continue;
 
-                    bool hasStaticFields = false;
-                    try
-                    {
-                        var sf = t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.FlattenHierarchy);
-                        for (int f = 0; f < sf.Length; f++)
-                        {
-                            if (!sf[f].IsLiteral) { hasStaticFields = true; break; }
-                        }
-                    }
-                    catch { continue; }
-
-                    if (hasStaticFields)
+                    if (HasAnyNonLiteralStaticField(t))
                     {
                         var desc = new RootObjectDescriptor
                         {
@@ -116,26 +116,17 @@ namespace UniTrans.Mono.Inspector
                             SceneName = "Global",
                             StaticType = t
                         };
-                        var lower = (t.FullName ?? t.Name).ToLowerInvariant();
-                        if (lower.Contains("save") || lower.Contains("global") || lower.Contains("player") ||
-                            lower.Contains("data") || lower.Contains("manager") || lower.Contains("mgr") ||
-                            lower.Contains("game") || lower.Contains("user") || lower.Contains("wallet") ||
-                            lower.Contains("bag") || lower.Contains("status"))
-                        {
-                            highPriorityStatics.Add(desc);
-                        }
-                        else
-                        {
-                            normalStatics.Add(desc);
-                        }
+                        AddByTier(desc, t.FullName ?? t.Name);
                     }
                 }
             }
 
-            for (int i = 0; i < highPriorityStatics.Count; i++) yield return highPriorityStatics[i];
-            for (int i = 0; i < normalStatics.Count; i++) yield return normalStatics[i];
+            // Yield highest-priority Save/Global/Player/Data roots FIRST, then normal gameplay, then noisy infra
+            for (int i = 0; i < tier0.Count; i++) yield return tier0[i];
+            for (int i = 0; i < tier1.Count; i++) yield return tier1[i];
+            for (int i = 0; i < tier2.Count; i++) yield return tier2[i];
 
-            // 4. Loaded ScriptableObjects from game assemblies (excluding Spine/Atlas/TMP/Graphic assets!)
+            // 4. Loaded ScriptableObjects from game assemblies (excluding Spine/Atlas/TMP/Graphic assets)
             ScriptableObject[] allSos;
             try { allSos = Resources.FindObjectsOfTypeAll<ScriptableObject>(); }
             catch { allSos = Array.Empty<ScriptableObject>(); }
@@ -159,11 +150,32 @@ namespace UniTrans.Mono.Inspector
             }
         }
 
+        private static bool HasAnyNonLiteralStaticField(Type type)
+        {
+            var cur = type;
+            int depth = 0;
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly;
+            while (cur != null && cur != typeof(object) && cur != typeof(MonoBehaviour) && cur != typeof(Component) && depth++ < 6)
+            {
+                try
+                {
+                    var sf = cur.GetFields(flags);
+                    for (int f = 0; f < sf.Length; f++)
+                    {
+                        if (!sf[f].IsLiteral) return true;
+                    }
+                }
+                catch { break; }
+                cur = cur.BaseType;
+            }
+            return false;
+        }
+
         public bool IsAlive(object obj)
         {
             if (obj == null) return false;
             if (obj is UnityEngine.Object uo)
-                return uo != null; // Uses Unity's native pointer liveness check!
+                return uo != null;
             return true;
         }
 
@@ -183,7 +195,6 @@ namespace UniTrans.Mono.Inspector
 
         public void NotifyValueChanged(object rootInstance)
         {
-            // No-op by default; future hook for custom UI refresh triggers
         }
 
         private static IEnumerable<MonoBehaviour> GetDontDestroyOnLoadMonoBehaviours()

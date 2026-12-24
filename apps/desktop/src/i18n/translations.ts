@@ -191,6 +191,13 @@ const vi = {
   offlineGuideOllama: '1) Tải & cài Ollama miễn phí tại ollama.com  •  2) Mở CMD/Terminal chạy: ollama run qwen2.5:7b (máy yếu dùng qwen2.5:3b)  •  3) Quay lại đây bấm "Tải danh sách Model" rồi Lưu Cài Đặt!',
   offlineGuideLmStudio: '1) Tải LM Studio tại lmstudio.ai  •  2) Tải 1 model (VD: Qwen2.5-7B-Instruct GGUF)  •  3) Vào tab Developer bấm Start Server (cổng 1234) rồi bấm Test tại đây!',
   offlineGuideSakura: '1) Tải bộ SakuraLLM (llama-server + model GGUF)  •  2) Khởi chạy server ở cổng 8080 (http://127.0.0.1:8080/v1)  •  3) Bấm "Tải danh sách Model" rồi Test!',
+  saveViewVisual: 'Bảng chỉ số trực quan',
+  saveViewRaw: 'Mã gốc (Raw JSON)',
+  saveSearchPlaceholder: 'Tìm tên biến trong file Save (VD: coin, power, hero, lv, unlock...)',
+  saveEncryptedBadge: 'Đã mã hóa Anti-Cheat',
+  saveEncryptedBanner: 'File save này chứa các chỉ số được game mã hóa dạng {v0, v1} hoặc hiddenValue (như coin, power, cấp độ...). Không nên gõ tay số vào mã gốc vì game sẽ từ chối/reset — hãy mở game và sửa trực tiếp ở tab "Quét & Sửa Chỉ Số" để tool tự giải mã & mã hóa lại chuẩn xác!',
+  savePlainEditableHint: 'Chỉ số không mã hóa — có thể sửa trực tiếp rồi bấm "Sao lưu & Lưu file Save".',
+  saveEncryptedFieldHint: 'Hãy sửa trong tab Quét & Sửa Chỉ Số khi game đang chạy',
 };
 
 export type I18nKey = keyof typeof vi;
@@ -374,6 +381,13 @@ const en: Dict = {
   offlineGuideOllama: '1) Install Ollama from ollama.com  •  2) Run: ollama run qwen2.5:7b (or qwen2.5:3b for lower RAM)  •  3) Click "Fetch Models" here and Save!',
   offlineGuideLmStudio: '1) Install LM Studio from lmstudio.ai  •  2) Download a GGUF model (e.g. Qwen2.5-7B-Instruct)  •  3) Open Developer tab → Start Server (port 1234), then click Test!',
   offlineGuideSakura: '1) Launch SakuraLLM / llama-server on port 8080 (http://127.0.0.1:8080/v1)  •  2) Click "Fetch Models" and Test!',
+  saveViewVisual: 'Visual Fields',
+  saveViewRaw: 'Raw JSON / Text',
+  saveSearchPlaceholder: 'Filter save fields (e.g. coin, power, hero, lv, unlock...)',
+  saveEncryptedBadge: 'Anti-Cheat Encrypted',
+  saveEncryptedBanner: 'This save contains anti-cheat encrypted values such as {v0, v1} or hiddenValue (e.g. coin, power, stats). Do not type plain numbers into raw JSON — launch the game and edit them in "Stat & Memory Editor" so UniTrans auto-decrypts & re-encrypts them cleanly!',
+  savePlainEditableHint: 'Plain field — edit directly and click "Backup & Save File".',
+  saveEncryptedFieldHint: 'Edit live in Stat & Memory Editor while game is running',
 };
 
 const zh: Dict = {
@@ -554,6 +568,13 @@ const zh: Dict = {
   offlineGuideOllama: '1) 从 ollama.com 安装 Ollama  •  2) 运行：ollama run qwen2.5:7b  •  3) 回到这里点击「获取模型列表」并保存！',
   offlineGuideLmStudio: '1) 从 lmstudio.ai 安装 LM Studio  •  2) 下载 Qwen2.5-7B-Instruct GGUF 模型  •  3) 在 Developer 中点击 Start Server (端口 1234) 后点击测试！',
   offlineGuideSakura: '1) 启动 SakuraLLM / llama-server 监听 8080 端口  •  2) 点击「获取模型列表」并测试！',
+  saveViewVisual: '可视化字段表',
+  saveViewRaw: '原始文本 / JSON',
+  saveSearchPlaceholder: '搜索存档字段 (如 coin, power, hero, lv, unlock...)',
+  saveEncryptedBadge: '反作弊加密字段',
+  saveEncryptedBanner: '此存档包含反作弊加密数值（如 {v0, v1} 或 hiddenValue）。请勿直接手改原始 JSON — 建议启动游戏后在「属性与内存修改」中修改，工具会自动解密并重新加密保存！',
+  savePlainEditableHint: '明文字段 — 可直接修改后点击「备份并保存存档」。',
+  saveEncryptedFieldHint: '请在游戏运行时前往「属性与内存修改」中修改',
 };
 
 const ja: Dict = {
@@ -734,6 +755,13 @@ const ja: Dict = {
   offlineGuideOllama: '1) ollama.com から Ollama を導入  •  2) ollama run qwen2.5:7b を実行  •  3) 「モデル一覧を取得」を押して保存！',
   offlineGuideLmStudio: '1) lmstudio.ai から LM Studio を導入  •  2) GGUF モデルを取得  •  3) Developer タブで Start Server (1234) を起動！',
   offlineGuideSakura: '1) SakuraLLM / llama-server をポート 8080 で起動  •  2) 「モデル一覧を取得」してテスト！',
+  saveViewVisual: '項目一覧 (見やすい表示)',
+  saveViewRaw: '生データ (Raw JSON)',
+  saveSearchPlaceholder: 'セーブ内の変数名を検索 (例: coin, power, hero, lv, unlock...)',
+  saveEncryptedBadge: '暗号化データ',
+  saveEncryptedBanner: 'このセーブには {v0, v1} や hiddenValue などの暗号化値が含まれています。生 JSON を直接書き換えず、ゲーム起動中に「ステータス・変数編集」タブから変更すると自動で復号・再暗号化されて安全に保存できます！',
+  savePlainEditableHint: '平文データ — 直接編集して「バックアップ＆保存」できます。',
+  saveEncryptedFieldHint: 'ゲーム起動中に「ステータス・変数編集」タブで編集してください',
 };
 
 export const DICTIONARIES: Record<UiLanguage, Dict> = { en, vi, zh, ja };

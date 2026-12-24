@@ -138,6 +138,30 @@ namespace UniTrans.Tests
         public FakeIslandChildData m_firstData = new FakeIslandChildData();
     }
 
+    public sealed class FakeLanguageCgInfo
+    {
+        public Dictionary<string, string> dict = new Dictionary<string, string>();
+        public FakeLanguageCgInfo()
+        {
+            for (int i = 0; i < 600; i++) dict["line_" + i] = "Text " + i;
+        }
+    }
+
+    public sealed class FakeGiantNoisyManager
+    {
+        public FakeLanguageCgInfo m_totalLanguageCg = new FakeLanguageCgInfo();
+        public List<int[]> bigArrays = new List<int[]>();
+        public FakeGiantNoisyManager()
+        {
+            for (int i = 0; i < 80; i++)
+            {
+                var arr = new int[200];
+                for (int j = 0; j < arr.Length; j++) arr[j] = 999;
+                bigArrays.Add(arr);
+            }
+        }
+    }
+
     public sealed class FakeSaveMgr : GenericSingleton<FakeSaveMgr>
     {
         public FakeIslandRootData data { get; private set; } = new FakeIslandRootData();
@@ -402,6 +426,51 @@ namespace UniTrans.Tests
             var semItems = semantic["items"] as List<object>;
             Assert.NotNull(semItems);
             Assert.Single(semItems);
+        }
+
+        [Fact]
+        public void ManagedInspector_PerRootBudgetAndConfigTypeSkip_PreventsGiantManagerFromStarvingSaveMgr()
+        {
+            Assert.Equal(0, PresetKeywords.GetRootScanTier("HappyGame.SaveMgr"));
+            Assert.Equal(0, PresetKeywords.GetRootScanTier("HappyGame.Global"));
+            Assert.Equal(2, PresetKeywords.GetRootScanTier("TE.LanguageMgr"));
+            Assert.True(PresetKeywords.IsStaticConfigType(typeof(FakeLanguageCgInfo)));
+
+            var noisy = new FakeGiantNoisyManager();
+            var saveMgr = new FakeSaveMgr();
+            var bridge = new FakeRuntimeBridge();
+            // Even if a giant noisy manager is placed BEFORE SaveMgr, per-root budget prevents starving SaveMgr!
+            bridge.Roots.Add(new RootObjectDescriptor
+            {
+                Name = "GiantNoisyManager",
+                RootKind = "DontDestroyOnLoad",
+                SceneName = "DontDestroyOnLoad",
+                Instance = noisy
+            });
+            bridge.Roots.Add(new RootObjectDescriptor
+            {
+                Name = "SaveMgr.SaveMgr",
+                RootKind = "DontDestroyOnLoad",
+                SceneName = "DontDestroyOnLoad",
+                Instance = saveMgr
+            });
+
+            var engine = new ManagedInspectorEngine(bridge);
+            var scan = engine.FirstScan("exact", "300", "", "numeric", includeUi: false, hideConfigs: true);
+            var items = scan["items"] as List<object>;
+            Assert.NotNull(items);
+            Assert.Single(items);
+            var hit = items[0] as Dictionary<string, object>;
+            Assert.Contains("goodsCount[coin]", hit["path"].ToString());
+
+            // Verify token-boundary preset matching eliminates false positives ("HappyGame" vs "ap", "LanguageMgr" vs "gem", "m_historyData" vs "story")
+            Assert.False(PresetKeywords.MatchesQueryOrPreset("HappyGame.SaveMgr.data.m_firstData.functionState[Ground_defult]", "", "stats"));
+            Assert.False(PresetKeywords.MatchesQueryOrPreset("TE.LanguageMgr.applicationIsQuitting", "", "money"));
+            Assert.False(PresetKeywords.MatchesQueryOrPreset("HappyGame.SaveMgr.m_historyData.unitData[manual_save_tag1].goodsCount[bait01]", "", "flags_unlock"));
+            Assert.True(PresetKeywords.MatchesQueryOrPreset("Global.Global.m_unlockAllCG", "", "flags_unlock"));
+            Assert.True(PresetKeywords.MatchesQueryOrPreset("Global.Global.superMan", "", "flags_unlock"));
+            Assert.True(PresetKeywords.MatchesQueryOrPreset("HappyGame.SaveMgr.data.m_firstData.goodsCount[PhysiqueLv]", "", "stats"));
+            Assert.True(PresetKeywords.MatchesQueryOrPreset("HappyGame.SaveMgr.data.m_firstData.goodsCount[coin]", "", "money"));
         }
     }
 }

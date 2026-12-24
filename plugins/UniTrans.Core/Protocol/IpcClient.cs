@@ -136,7 +136,7 @@ namespace UniTrans.Core.Protocol
                     }
 
                     // Dedicated reader thread for this connection
-                    var readerFailed = false;
+                    int readerFailed = 0;
                     var readerThread = new Thread(() =>
                     {
                         try
@@ -159,7 +159,7 @@ namespace UniTrans.Core.Protocol
                         }
                         finally
                         {
-                            readerFailed = true;
+                            Interlocked.Exchange(ref readerFailed, 1);
                             _sendSignal.Set();
                         }
                     })
@@ -167,7 +167,7 @@ namespace UniTrans.Core.Protocol
                     readerThread.Start();
 
                     // Writer pump
-                    while (_running && _connected && !readerFailed)
+                    while (_running && _connected && Volatile.Read(ref readerFailed) == 0)
                     {
                         while (_outgoing.TryDequeue(out var outLine))
                         {

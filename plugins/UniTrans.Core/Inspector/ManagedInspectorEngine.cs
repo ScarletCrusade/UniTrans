@@ -144,7 +144,8 @@ namespace UniTrans.Core.Inspector
             var sw = Stopwatch.StartNew();
             int nodesVisited = 0;
             bool budgetHit = false;
-            const int maxNodes = 45000;
+            const int maxNodes = 80000;
+            const int maxNodesPerRoot = 4500;
 
             bool queryLooksNumeric = TryParseDouble(query, out var queryNum);
 
@@ -160,21 +161,35 @@ namespace UniTrans.Core.Inspector
                 var rootType = root.StaticType ?? root.Instance?.GetType();
                 if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(rootType))
                     continue;
+                if (hideConfigs && PresetKeywords.IsStaticConfigType(rootType))
+                    continue;
 
-                WalkRoot(root, includeUi, hideConfigs, maxDepth: 6, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, entry =>
+                WalkRoot(root, includeUi, hideConfigs, maxDepth: 7, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref budgetHit, entry =>
                 {
                     if (hideConfigs && entry.Category == "CONFIG_TABLE") return;
                     if (!includeUi && entry.Category == "UI_DISPLAY") return;
 
-                    bool matched = PresetKeywords.MatchesQueryOrPreset(entry.Path, query, preset);
+                    bool matched = PresetKeywords.MatchesQueryOrPreset(entry.Path, query, preset, out bool matchedLeaf);
                     if (!matched && string.IsNullOrWhiteSpace(preset) && queryLooksNumeric &&
                         TryToDouble(entry.CurrentValue, out var curVal) && Math.Abs(curVal - queryNum) < 1e-3)
                     {
                         matched = true;
+                        matchedLeaf = true;
                     }
 
                     if (matched)
                     {
+                        if (matchedLeaf) entry.PriorityScore += 55;
+                        if (string.Equals(preset, "flags_unlock", StringComparison.OrdinalIgnoreCase) && entry.CurrentValue is bool)
+                        {
+                            var leafLower = PresetKeywords.ExtractLeafName(entry.Path).ToLowerInvariant();
+                            if (leafLower.Contains("unlock") || leafLower.Contains("cg") || leafLower.Contains("gallery") ||
+                                leafLower.Contains("superman") || leafLower.Contains("cheat") || leafLower.Contains("debug") ||
+                                leafLower.Contains("collider") || leafLower.Contains("god"))
+                            {
+                                entry.PriorityScore += 85;
+                            }
+                        }
                         matches.Add(entry);
                     }
                 });
@@ -240,7 +255,8 @@ namespace UniTrans.Core.Inspector
             var sw = Stopwatch.StartNew();
             int nodesVisited = 0;
             bool budgetHit = false;
-            const int maxNodes = 65000;
+            const int maxNodes = 90000;
+            const int maxNodesPerRoot = 5000;
 
             bool hasNum = TryParseDouble(valueStr, out var targetNum);
             bool hasMax = TryParseDouble(valueMaxStr, out var maxNum);
@@ -258,8 +274,10 @@ namespace UniTrans.Core.Inspector
                 var rootType = root.StaticType ?? root.Instance?.GetType();
                 if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(rootType))
                     continue;
+                if (hideConfigs && PresetKeywords.IsStaticConfigType(rootType))
+                    continue;
 
-                WalkRoot(root, includeUi, hideConfigs, maxDepth: 6, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, entry =>
+                WalkRoot(root, includeUi, hideConfigs, maxDepth: 7, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref budgetHit, entry =>
                 {
                     if (hideConfigs && entry.Category == "CONFIG_TABLE") return;
                     if (!includeUi && entry.Category == "UI_DISPLAY") return;
@@ -578,6 +596,7 @@ namespace UniTrans.Core.Inspector
             Stopwatch sw,
             int timeBudgetMs,
             int maxNodes,
+            int maxNodesPerRoot,
             ref int nodesVisited,
             ref bool budgetHit,
             Action<TrackedEntry> onLeaf)
@@ -585,14 +604,16 @@ namespace UniTrans.Core.Inspector
             var rootType = root.StaticType ?? root.Instance?.GetType();
             if (rootType == null) return;
 
+            int rootNodes = 0;
+            bool rootCapHit = false;
             var steps = new List<AccessStep>();
             if (root.StaticType != null)
             {
-                WalkMembers(root, rootType, null, root.Name, steps, 0, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, onLeaf);
+                WalkMembers(root, rootType, null, root.Name, steps, 0, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref rootNodes, ref budgetHit, ref rootCapHit, onLeaf);
             }
             else if (root.Instance != null && _bridge.IsAlive(root.Instance))
             {
-                WalkObject(root, root.Instance, root.Name, steps, 0, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, onLeaf);
+                WalkObject(root, root.Instance, root.Name, steps, 0, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref rootNodes, ref budgetHit, ref rootCapHit, onLeaf);
             }
         }
 
@@ -609,11 +630,19 @@ namespace UniTrans.Core.Inspector
             Stopwatch sw,
             int timeBudgetMs,
             int maxNodes,
+            int maxNodesPerRoot,
             ref int nodesVisited,
+            ref int rootNodes,
             ref bool budgetHit,
+            ref bool rootCapHit,
             Action<TrackedEntry> onLeaf)
         {
-            if (obj == null || depth > maxDepth) return;
+            if (obj == null || depth > maxDepth || budgetHit || rootCapHit) return;
+            if (++rootNodes >= maxNodesPerRoot)
+            {
+                rootCapHit = true;
+                return;
+            }
             if (++nodesVisited >= maxNodes || (nodesVisited % 256 == 0 && sw.ElapsedMilliseconds >= timeBudgetMs))
             {
                 budgetHit = true;
@@ -622,14 +651,18 @@ namespace UniTrans.Core.Inspector
 
             var type = obj.GetType();
 
-            // 1. Leaf primitive / enum / string
+            // 1. Leaf primitive / enum / string (skip giant base64 blobs > 4KB such as save thumbnails)
             if (IsLeafType(type))
             {
+                if (obj is string bigStr && bigStr.Length > 4096) return;
                 EmitLeaf(root, obj, type, currentPath, steps, string.Empty, onLeaf);
                 return;
             }
 
-            // 2. Special transparent unwrap: ObscuredInt / ObscuredFloat / ACTk encrypted structs
+            // Skip raw binary byte buffers (thumbnails, serialized blobs)
+            if (obj is byte[] || obj is sbyte[]) return;
+
+            // 2. Special transparent unwrap: ObscuredInt / ObscuredFloat / ACTk / TE.TEInt encrypted structs
             if (TryUnwrapObscured(obj, out var decryptedVal, out var decryptedType))
             {
                 steps.Add(new AccessStep { Kind = AccessStepKind.ObscuredUnwrap, DisplayName = "(Obscured)" });
@@ -653,7 +686,7 @@ namespace UniTrans.Core.Inspector
                 }
                 else if (reactiveVal != null && depth < maxDepth)
                 {
-                    WalkObject(root, reactiveVal, currentPath + ".Value", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, onLeaf);
+                    WalkObject(root, reactiveVal, currentPath + ".Value", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref rootNodes, ref budgetHit, ref rootCapHit, onLeaf);
                 }
                 steps.RemoveAt(steps.Count - 1);
                 return;
@@ -668,8 +701,10 @@ namespace UniTrans.Core.Inspector
                     return;
             }
 
-            // Skip Unity / Spine / Graphic internals unless explicitly asked
+            // Skip Unity / Spine / Graphic / Static Config table internals unless explicitly asked
             if (!includeUi && depth > 0 && (_bridge.IsUnityEngineType(type) || PresetKeywords.IsHeavyNonGameplayType(type)))
+                return;
+            if (hideConfigs && PresetKeywords.IsStaticConfigType(type))
                 return;
 
             // 4. Dictionaries (HUGE in Japanese/Chinese Unity games for flags/stats/affection/wallet!)
@@ -679,7 +714,7 @@ namespace UniTrans.Core.Inspector
                 int dictCap = hideConfigs && currentPath.ToLowerInvariant().Contains("info") ? 24 : 256;
                 foreach (DictionaryEntry de in dict)
                 {
-                    if (budgetHit || count++ >= dictCap) break;
+                    if (budgetHit || rootCapHit || count++ >= dictCap) break;
                     if (de.Key == null) continue;
                     string keyLabel = Convert.ToString(de.Key, CultureInfo.InvariantCulture);
                     steps.Add(new AccessStep
@@ -689,7 +724,7 @@ namespace UniTrans.Core.Inspector
                         DisplayName = $"[{keyLabel}]"
                     });
                     if (de.Value != null)
-                        WalkObject(root, de.Value, $"{currentPath}[{keyLabel}]", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, onLeaf);
+                        WalkObject(root, de.Value, $"{currentPath}[{keyLabel}]", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref rootNodes, ref budgetHit, ref rootCapHit, onLeaf);
                     steps.RemoveAt(steps.Count - 1);
                 }
                 return;
@@ -701,7 +736,7 @@ namespace UniTrans.Core.Inspector
                 int listCap = Math.Min(list.Count, hideConfigs && currentPath.ToLowerInvariant().Contains("info") ? 24 : 200);
                 for (int i = 0; i < listCap; i++)
                 {
-                    if (budgetHit) break;
+                    if (budgetHit || rootCapHit) break;
                     object item;
                     try { item = list[i]; } catch { continue; }
                     if (item == null) continue;
@@ -711,14 +746,14 @@ namespace UniTrans.Core.Inspector
                         ListIndex = i,
                         DisplayName = $"[{i}]"
                     });
-                    WalkObject(root, item, $"{currentPath}[{i}]", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, onLeaf);
+                    WalkObject(root, item, $"{currentPath}[{i}]", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref rootNodes, ref budgetHit, ref rootCapHit, onLeaf);
                     steps.RemoveAt(steps.Count - 1);
                 }
                 return;
             }
 
             // 6. Regular class / struct members
-            WalkMembers(root, type, obj, currentPath, steps, depth, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, onLeaf);
+            WalkMembers(root, type, obj, currentPath, steps, depth, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref rootNodes, ref budgetHit, ref rootCapHit, onLeaf);
         }
 
         private void WalkMembers(
@@ -735,8 +770,11 @@ namespace UniTrans.Core.Inspector
             Stopwatch sw,
             int timeBudgetMs,
             int maxNodes,
+            int maxNodesPerRoot,
             ref int nodesVisited,
+            ref int rootNodes,
             ref bool budgetHit,
+            ref bool rootCapHit,
             Action<TrackedEntry> onLeaf)
         {
             bool isStatic = instance == null;
@@ -753,12 +791,15 @@ namespace UniTrans.Core.Inspector
             // can instantiate uninitialized Unity managers or hang SteamManager/Resources on the main thread!
             while (walkType != null && walkType != typeof(object) && walkType != typeof(ValueType) && hierarchyCap++ < 8)
             {
-                if (budgetHit || sw.ElapsedMilliseconds >= timeBudgetMs || nodesVisited >= maxNodes)
+                if (budgetHit || rootCapHit || sw.ElapsedMilliseconds >= timeBudgetMs || nodesVisited >= maxNodes)
                 {
-                    budgetHit = true;
+                    if (sw.ElapsedMilliseconds >= timeBudgetMs || nodesVisited >= maxNodes)
+                        budgetHit = true;
                     break;
                 }
                 if (!includeUi && (_bridge.IsUnityEngineType(walkType) || PresetKeywords.IsHeavyNonGameplayType(walkType)))
+                    break;
+                if (hideConfigs && PresetKeywords.IsStaticConfigType(walkType))
                     break;
 
                 FieldInfo[] fields;
@@ -767,18 +808,22 @@ namespace UniTrans.Core.Inspector
 
                 foreach (var field in fields)
                 {
-                    if (budgetHit || (++nodesVisited % 64 == 0 && sw.ElapsedMilliseconds >= timeBudgetMs))
+                    if (budgetHit || rootCapHit) break;
+                    if (++rootNodes >= maxNodesPerRoot)
                     {
-                        if (sw.ElapsedMilliseconds >= timeBudgetMs || nodesVisited >= maxNodes)
-                        {
-                            budgetHit = true;
-                            break;
-                        }
+                        rootCapHit = true;
+                        break;
+                    }
+                    if (++nodesVisited % 64 == 0 && (sw.ElapsedMilliseconds >= timeBudgetMs || nodesVisited >= maxNodes))
+                    {
+                        budgetHit = true;
+                        break;
                     }
                     if (field.IsLiteral) continue;
                     if (field.Name.Contains("k__BackingField") == false && field.Name.StartsWith("<")) continue;
                     if (typeof(Delegate).IsAssignableFrom(field.FieldType)) continue;
                     if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(field.FieldType)) continue;
+                    if (hideConfigs && PresetKeywords.IsStaticConfigType(field.FieldType)) continue;
                     if (!seenFieldNames.Add(field.Name)) continue;
 
                     string niceName = CleanFieldName(field.Name);
@@ -800,7 +845,7 @@ namespace UniTrans.Core.Inspector
                         DisplayName = niceName
                     });
 
-                    WalkObject(root, val, $"{currentPath}.{niceName}", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, onLeaf);
+                    WalkObject(root, val, $"{currentPath}.{niceName}", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref rootNodes, ref budgetHit, ref rootCapHit, onLeaf);
                     steps.RemoveAt(steps.Count - 1);
                 }
 
@@ -813,10 +858,11 @@ namespace UniTrans.Core.Inspector
 
                     foreach (var prop in props)
                     {
-                        if (budgetHit) break;
+                        if (budgetHit || rootCapHit) break;
                         if (!prop.CanRead || prop.GetIndexParameters().Length > 0) continue;
                         if (typeof(Delegate).IsAssignableFrom(prop.PropertyType)) continue;
                         if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(prop.PropertyType)) continue;
+                        if (hideConfigs && PresetKeywords.IsStaticConfigType(prop.PropertyType)) continue;
                         if (seenFieldNames.Contains($"<{prop.Name}>k__BackingField") ||
                             seenFieldNames.Contains(prop.Name) ||
                             seenFieldNames.Contains("_" + char.ToLowerInvariant(prop.Name[0]) + prop.Name.Substring(1)))
@@ -840,7 +886,7 @@ namespace UniTrans.Core.Inspector
                             DisplayName = prop.Name
                         });
 
-                        WalkObject(root, val, $"{currentPath}.{prop.Name}", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, ref nodesVisited, ref budgetHit, onLeaf);
+                        WalkObject(root, val, $"{currentPath}.{prop.Name}", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref rootNodes, ref budgetHit, ref rootCapHit, onLeaf);
                         steps.RemoveAt(steps.Count - 1);
                     }
                 }
@@ -868,6 +914,12 @@ namespace UniTrans.Core.Inspector
             if (specialKind == "OBSCURED" || specialKind == "REACTIVE") score += 50;
             if (root.RootKind == "DontDestroyOnLoad" || root.RootKind == "Static") score += 25;
             if (root.RootKind == "ScriptableObject") score += 15;
+
+            var lowerPath = path.ToLowerInvariant();
+            if (lowerPath.Contains("firstdata") || lowerPath.Contains("goodscount") || lowerPath.Contains("currentdata") || lowerPath.Contains("playerdata"))
+                score += 18;
+            if (lowerPath.Contains("historydata") || lowerPath.Contains("coverdata") || lowerPath.Contains("backup"))
+                score -= 20;
 
             var lastStep = steps[steps.Count - 1];
             bool hasSetter = (lastStep.Property != null && lastStep.Property.CanWrite) ||

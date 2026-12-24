@@ -64,10 +64,45 @@ namespace UniTrans.IL2CPP
             _harmony = new Harmony("com.unitrans.studio.il2cpp.hooks");
             TextHooks.Install(_harmony);
             InstallMainThreadPump(_harmony);
+            EnsureRunInBackground(_harmony);
 
             Ipc.Start();
 
-            Log.LogInfo($"UniTrans Studio IL2CPP v1.0.0 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
+            Log.LogInfo($"UniTrans Studio IL2CPP v1.2.2 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
+        }
+
+        private void EnsureRunInBackground(Harmony harmony)
+        {
+            SetRunInBackgroundTrue();
+            try
+            {
+                var appType = Il2CppUnityHelper.ApplicationType;
+                var setter = appType?.GetProperty("runInBackground", BindingFlags.Public | BindingFlags.Static)?.GetSetMethod();
+                if (setter != null)
+                    harmony.Patch(setter, prefix: new HarmonyMethod(typeof(UniTransIl2CppPlugin), nameof(Prefix_KeepRunInBackground)));
+            }
+            catch { }
+        }
+
+        private static void Prefix_KeepRunInBackground(ref bool value)
+        {
+            value = true;
+        }
+
+        private static void SetRunInBackgroundTrue()
+        {
+            try
+            {
+                var appType = Il2CppUnityHelper.ApplicationType;
+                var prop = appType?.GetProperty("runInBackground", BindingFlags.Public | BindingFlags.Static);
+                if (prop != null && prop.CanWrite)
+                {
+                    var cur = prop.CanRead ? prop.GetValue(null) : null;
+                    if (!(cur is bool b) || !b)
+                        prop.SetValue(null, true);
+                }
+            }
+            catch { }
         }
 
         /// <summary>
@@ -117,27 +152,33 @@ namespace UniTrans.IL2CPP
             if (now - _lastFrameTickMs < 16) return; // Cap at ~60Hz
             _lastFrameTickMs = now;
 
-            CheckHotkeys();
+            try { CheckHotkeys(); } catch { }
 
             Ipc.DrainIncoming(HandleIpcCommand, 24);
-            TextHooks.Tick();
-            DispatchBatch();
+
+            try
+            {
+                TextHooks.Tick();
+                DispatchBatch();
+            }
+            catch { }
 
             if (now - _lastSweepMs >= 350)
             {
                 _lastSweepMs = now;
-                TextHooks.SweepActiveSceneTexts();
+                try { TextHooks.SweepActiveSceneTexts(); } catch { }
             }
 
             if (now - _lastFreezeMs >= 100)
             {
                 _lastFreezeMs = now;
-                Inspector.TickFreezes();
+                try { Inspector.TickFreezes(); } catch { }
             }
 
             if (now - _lastHeartbeatMs >= 2000 && Ipc.IsConnected)
             {
                 _lastHeartbeatMs = now;
+                SetRunInBackgroundTrue();
                 Ipc.Send(new Dictionary<string, object>
                 {
                     ["type"] = "stats_heartbeat",
@@ -154,7 +195,7 @@ namespace UniTrans.IL2CPP
             if (now - _lastSaveMs >= 15000)
             {
                 _lastSaveMs = now;
-                Cache.SaveToDisk();
+                try { Cache.SaveToDisk(); } catch { }
             }
         }
 

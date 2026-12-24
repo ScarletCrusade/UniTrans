@@ -5,7 +5,8 @@ namespace UniTrans.Core.Inspector
 {
     /// <summary>
     /// Curated English + Japanese (Kanji/Romaji) keywords for Unity RPG/VN/R18 stat discovery,
-    /// plus smart SaveData vs ConfigTable vs UI classification so users focus only on real mutable save data.
+    /// using camelCase/identifier token boundaries so short keywords ("ap", "gem", "story", "def")
+    /// never cause false positives inside unrelated words ("HappyGame", "LanguageMgr", "m_historyData").
     /// </summary>
     public static class PresetKeywords
     {
@@ -30,21 +31,22 @@ namespace UniTrans.Core.Inspector
                 "koukan", "koukando", "shinai", "好感度", "親愛", "愛情", "favorability", "mood",
                 "lust", "lewd", "ero", "ecchi", "libido", "arousal", "pleasure", "ecstasy", "orgasm",
                 "climax", "kando", "inran", "hatsujou", "ahe", "corruption", "submit", "obedience",
-                "desire", "sensitiv", "semen", "cum", "h_point", "hpoint", "sex", "role", "npc",
+                "desire", "sensitiv", "semen", "cum", "h_point", "hpoint", "sex", "role",
                 "淫乱", "感度", "快感", "発情", "性欲", "堕落", "調教", "絶頂", "興奮", "欲情", "屈服"
             },
             ["flags_unlock"] = new[]
             {
-                "flag", "unlock", "gallery", "cg", "scene", "recall", "open", "clear", "ending",
-                "end", "true", "event", "route", "mode", "debug", "cheat", "album", "omake",
-                "kaisou", "memory", "completed", "story", "quest", "day", "time", "stage",
+                "flag", "unlock", "gallery", "cg", "allcg", "recall", "clear", "ending",
+                "event", "route", "debug", "cheat", "album", "omake",
+                "kaisou", "memory", "completed", "quest", "stage",
+                "superman", "god", "collider", "golden", "finger", "achievement", "photo",
                 "回想", "解放", "フラグ", "シーン", "実績"
             },
             ["inventory"] = new[]
             {
                 "item", "count", "num", "qty", "quantity", "stock", "bag", "inv", "inventory",
                 "ammo", "key", "ticket", "potion", "consumable", "equip", "weapon", "armor", "prop",
-                "アイテム", "所持数", "個数"
+                "bait", "goods", "アイテム", "所持数", "個数"
             }
         };
 
@@ -54,7 +56,7 @@ namespace UniTrans.Core.Inspector
             "gamedata", "game_data", "archive", "save", "gamemanager", "gamecontrol", "gamestate",
             "status", "param", "flag", "chara", "heroine", "actor", "inventory", "bag",
             "progress", "profile", "record", "systemdata", "wallet", "currency", "variable",
-            "scenario", "adv", "role", "player"
+            "scenario", "adv", "role", "player", "unlockallcg", "superman"
         };
 
         private static readonly string[] ConfigTableHints =
@@ -91,6 +93,56 @@ namespace UniTrans.Core.Inspector
             return false;
         }
 
+        public static bool IsStaticConfigType(Type type)
+        {
+            if (type == null) return false;
+            var name = type.Name ?? string.Empty;
+            var lower = name.ToLowerInvariant();
+            if (lower.EndsWith("cginfo") || lower.EndsWith("configinfo") || lower.EndsWith("masterdata") ||
+                lower.EndsWith("tabledata") || lower.EndsWith("datatable") || lower.StartsWith("config_") ||
+                (lower.StartsWith("language") && lower.Contains("cg")) ||
+                lower.StartsWith("eventtalk") || lower.StartsWith("eventaction"))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Priority tier for root scanning order:
+        /// 0 = Highest (SaveMgr / Global / PlayerData / Wallet / Bag / Status)
+        /// 1 = Normal gameplay scripts
+        /// 2 = Noisy infrastructure managers (Language / Audio / Asset / Pool / UI / Event)
+        /// </summary>
+        public static int GetRootScanTier(string typeOrObjName)
+        {
+            if (string.IsNullOrEmpty(typeOrObjName)) return 1;
+            var lower = typeOrObjName.ToLowerInvariant();
+
+            if (lower.Contains("language") || lower.Contains("audio") || lower.Contains("sound") ||
+                lower.Contains("music") || lower.Contains("asset") || lower.Contains("resource") ||
+                lower.Contains("pool") || lower.Contains("tween") || lower.Contains("camera") ||
+                lower.Contains("canvas") || lower.Contains("weather") || lower.Contains("footprint") ||
+                lower.Contains("resolution") || lower.Contains("prompt") || lower.Contains("steam") ||
+                lower.Contains("analytics") || lower.Contains("input") || lower.Contains("eventmgr") ||
+                lower.Contains("network") || lower.Contains("spine"))
+            {
+                return 2;
+            }
+
+            if (lower.Contains("save") || lower.Contains("global") || lower.Contains("player") ||
+                lower.Contains("userdata") || lower.Contains("gamedata") || lower.Contains("wallet") ||
+                lower.Contains("inventory") || lower.Contains("bag") || lower.Contains("status") ||
+                lower.Contains("statmgr") || lower.Contains("attributemgr") || lower.Contains("goldenfinger") ||
+                lower.Contains("chara") || lower.Contains("hero") || lower.Contains("archive") ||
+                lower.Contains("profile") || lower.Contains("progress"))
+            {
+                return 0;
+            }
+
+            return 1;
+        }
+
         public static (string Category, int Score) Classify(string rootTypeName, string assemblyName, string fullPath)
         {
             string lowerRoot = (rootTypeName ?? string.Empty).ToLowerInvariant();
@@ -98,17 +150,22 @@ namespace UniTrans.Core.Inspector
             string lowerPath = (fullPath ?? string.Empty).ToLowerInvariant();
 
             // 1. Graphic / Spine / Atlas / UI assets ALWAYS get deprioritized (even if named "player_ron_Atlas"!)
-            for (int i = 0; i < GraphicAssetNoiseHints.Length; i++)
+            // Exception: gameplay bool flags like m_ignoreHeroCollider on Global/Player controllers
+            bool isGameplayFlagException = lowerPath.Contains("ignoreherocollider") || lowerPath.Contains("unlockallcg");
+            if (!isGameplayFlagException)
             {
-                if (lowerRoot.Contains(GraphicAssetNoiseHints[i]) ||
-                    lowerPath.Contains("atlas") ||
-                    lowerPath.Contains("skeleton") ||
-                    lowerPath.Contains(".regions[") ||
-                    lowerAsm.StartsWith("unityengine") ||
-                    lowerAsm.StartsWith("unity.textmeshpro") ||
-                    lowerAsm.StartsWith("spine"))
+                for (int i = 0; i < GraphicAssetNoiseHints.Length; i++)
                 {
-                    return ("UI_DISPLAY", -100);
+                    if (lowerRoot.Contains(GraphicAssetNoiseHints[i]) ||
+                        lowerPath.Contains("atlas") ||
+                        lowerPath.Contains("skeleton") ||
+                        lowerPath.Contains(".regions[") ||
+                        lowerAsm.StartsWith("unityengine") ||
+                        lowerAsm.StartsWith("unity.textmeshpro") ||
+                        lowerAsm.StartsWith("spine"))
+                    {
+                        return ("UI_DISPLAY", -100);
+                    }
                 }
             }
 
@@ -140,35 +197,180 @@ namespace UniTrans.Core.Inspector
             return ("GAME_LOGIC", score);
         }
 
-        public static bool MatchesQueryOrPreset(string text, string query, string preset)
+        /// <summary>
+        /// Extracts the leaf identifier (last field/property or dictionary key) for precise preset matching.
+        /// E.g. "HappyGame.SaveMgr.data.m_firstData.goodsCount[coin]" -> "coin"
+        ///      "Global.Global.m_unlockAllCG" -> "m_unlockAllCG"
+        /// </summary>
+        public static string ExtractLeafName(string path)
         {
-            if (string.IsNullOrEmpty(text)) return false;
-            string lower = text.ToLowerInvariant();
-
-            bool matchesPreset = true;
-            if (!string.IsNullOrWhiteSpace(preset) && Presets.TryGetValue(preset.Trim(), out var keywords))
+            if (string.IsNullOrEmpty(path)) return string.Empty;
+            if (path.EndsWith("]", StringComparison.Ordinal))
             {
-                matchesPreset = false;
-                for (int i = 0; i < keywords.Length; i++)
+                int open = path.LastIndexOf('[');
+                if (open >= 0 && open < path.Length - 2)
                 {
-                    if (lower.Contains(keywords[i]))
+                    var key = path.Substring(open + 1, path.Length - open - 2);
+                    // For numeric list indices like items[0], use the preceding field name ("items")
+                    if (!int.TryParse(key, out _))
+                        return key;
+                    path = path.Substring(0, open);
+                }
+            }
+            int dot = path.LastIndexOf('.');
+            return dot >= 0 && dot < path.Length - 1 ? path.Substring(dot + 1) : path;
+        }
+
+        /// <summary>
+        /// Splits a C# path or identifier into lowercase words across separators and camelCase/PascalCase boundaries.
+        /// E.g. "m_unlockAllCG" -> ["m", "unlock", "all", "cg"]
+        ///      "PhysiqueLv" -> ["physique", "lv"]
+        ///      "LanguageMgr" -> ["language", "mgr"] (does NOT match "gem"!)
+        ///      "HappyGame" -> ["happy", "game"] (does NOT match "ap"!)
+        /// </summary>
+        public static List<string> TokenizeIdentifier(string text)
+        {
+            var tokens = new List<string>();
+            if (string.IsNullOrEmpty(text)) return tokens;
+
+            int start = -1;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                bool isWordChar = char.IsLetterOrDigit(c);
+                if (!isWordChar)
+                {
+                    if (start >= 0)
                     {
-                        matchesPreset = true;
-                        break;
+                        tokens.Add(text.Substring(start, i - start).ToLowerInvariant());
+                        start = -1;
+                    }
+                    continue;
+                }
+
+                if (start < 0)
+                {
+                    start = i;
+                }
+                else
+                {
+                    char prev = text[i - 1];
+                    bool boundary = false;
+                    // lower -> UPPER (e.g. unlock|All, Physique|Lv, Language|Mgr)
+                    if (char.IsLower(prev) && char.IsUpper(c))
+                        boundary = true;
+                    // ACRONYM -> Word (e.g. CG|Unlock, UI|Panel)
+                    else if (char.IsUpper(prev) && char.IsUpper(c) && i + 1 < text.Length && char.IsLower(text[i + 1]))
+                        boundary = true;
+                    // letter <-> digit (e.g. bait|01, cg|01)
+                    else if (char.IsLetter(prev) != char.IsLetter(c))
+                        boundary = true;
+
+                    if (boundary)
+                    {
+                        tokens.Add(text.Substring(start, i - start).ToLowerInvariant());
+                        start = i;
                     }
                 }
             }
+            if (start >= 0)
+                tokens.Add(text.Substring(start).ToLowerInvariant());
 
-            if (!matchesPreset) return false;
+            return tokens;
+        }
+
+        public static bool MatchesKeywordSmart(string targetText, List<string> tokens, string keyword)
+        {
+            if (string.IsNullOrEmpty(keyword) || string.IsNullOrEmpty(targetText)) return false;
+
+            // Non-ASCII keywords (Japanese/Chinese Kanji/Kana): direct substring match
+            for (int i = 0; i < keyword.Length; i++)
+            {
+                if (keyword[i] > 127)
+                    return targetText.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+
+            // ASCII keywords: exact token match (or prefix for long >= 5-char stems like "affection"/"sensitiv")
+            // prevents "ap" matching "HappyGame", "gem" matching "LanguageMgr", "story" matching "m_historyData"!
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                var tok = tokens[i];
+                if (tok.Equals(keyword, StringComparison.Ordinal))
+                    return true;
+                if (keyword.Length >= 5 && tok.StartsWith(keyword, StringComparison.Ordinal))
+                    return true;
+            }
+
+            // Also support compound keywords like "allcg", "unlockall", "koukando", "maxhp", "superman"
+            if (keyword.Length >= 5 && targetText.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                // Reject false suffix overlaps like "story" inside "history"
+                if (keyword == "story" && targetText.IndexOf("history", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return false;
+                return true;
+            }
+
+            return false;
+        }
+
+        public static bool MatchesQueryOrPreset(string fullPath, string query, string preset, out bool matchedLeaf)
+        {
+            matchedLeaf = false;
+            if (string.IsNullOrEmpty(fullPath)) return false;
+
+            string leaf = ExtractLeafName(fullPath);
+
+            if (!string.IsNullOrWhiteSpace(preset) && Presets.TryGetValue(preset.Trim(), out var keywords))
+            {
+                // Presets match primarily against the LEAF variable/key name (and for dictionaries, its parent container too),
+                // so a class named "HappyGame.SaveMgr" doesn't falsely pull every unrelated field inside it!
+                var leafTokens = TokenizeIdentifier(leaf);
+                bool hit = false;
+                for (int i = 0; i < keywords.Length; i++)
+                {
+                    if (MatchesKeywordSmart(leaf, leafTokens, keywords[i]))
+                    {
+                        hit = true;
+                        matchedLeaf = true;
+                        break;
+                    }
+                }
+
+                // Fallback: also allow matching the immediate parent field name for non-dictionary fields (e.g. PlayerWallet.amount)
+                if (!hit && !fullPath.EndsWith("]", StringComparison.Ordinal))
+                {
+                    var fullTokens = TokenizeIdentifier(fullPath);
+                    for (int i = 0; i < keywords.Length; i++)
+                    {
+                        if (keywords[i].Length >= 4 && MatchesKeywordSmart(fullPath, fullTokens, keywords[i]))
+                        {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!hit) return false;
+            }
+
             if (string.IsNullOrWhiteSpace(query)) return true;
 
+            string lowerFull = fullPath.ToLowerInvariant();
+            string lowerLeaf = leaf.ToLowerInvariant();
             var parts = query.Trim().ToLowerInvariant().Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries);
             for (int i = 0; i < parts.Length; i++)
             {
-                if (!lower.Contains(parts[i]))
+                if (!lowerFull.Contains(parts[i]))
                     return false;
+                if (lowerLeaf.Contains(parts[i]))
+                    matchedLeaf = true;
             }
             return true;
+        }
+
+        public static bool MatchesQueryOrPreset(string text, string query, string preset)
+        {
+            return MatchesQueryOrPreset(text, query, preset, out _);
         }
     }
 }
