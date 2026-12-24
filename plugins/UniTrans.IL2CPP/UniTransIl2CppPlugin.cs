@@ -68,7 +68,7 @@ namespace UniTrans.IL2CPP
 
             Ipc.Start();
 
-            Log.LogInfo($"UniTrans Studio IL2CPP v1.2.3 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
+            Log.LogInfo($"UniTrans Studio IL2CPP v1.2.4 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
         }
 
         private void EnsureRunInBackground(Harmony harmony)

@@ -14,7 +14,7 @@ namespace UniTrans.IL2CPP.Inspector
     /// resolution, native IntPtr cycle deduplication, and cached static-root discovery so even massive
     /// Unity 6 IL2CPP games scan in &lt; 350ms!
     /// </summary>
-    public sealed class Il2CppRuntimeBridge : IRuntimeBridge, IObjectIdentityBridge
+    public sealed class Il2CppRuntimeBridge : IRuntimeBridge, IObjectIdentityBridge, INativePrimitiveFieldBridge
     {
         private static readonly string[] IgnoredPrefixes =
         {
@@ -24,7 +24,9 @@ namespace UniTrans.IL2CPP.Inspector
             "SemanticVersioning", "Iced", "WasmDisassembler", "Gee.", "StableNameDotNet",
             "TerraFX", "Disarm", "Mono.Cecil", "OdinSerializer", "Sirenix", "UniRx",
             "spine-", "Spine", "DOTween", "Newtonsoft", "UniTask", "TextMeshPro",
-            "Steamworks", "Cinemachine", "AVProVideo", "Coffee.", "Gilzoide.", "AeLa.", "I2."
+            "Steamworks", "com.rlabrecque", "Cinemachine", "AVProVideo", "Coffee.", "Gilzoide.",
+            "AeLa.", "I2.", "AllIn1", "IngameDebugConsole", "ParticleImage", "RSG.Promise",
+            "Shapes", "Unmask_Demo", "XCharts", "Live2D", "uLipSync"
         };
 
         private readonly Action<string> _log;
@@ -32,6 +34,7 @@ namespace UniTrans.IL2CPP.Inspector
         private readonly Dictionary<string, Type> _gameTypesByFullName = new Dictionary<string, Type>(StringComparer.Ordinal);
         private readonly List<(RootObjectDescriptor Desc, int Tier)> _cachedStaticRoots = new List<(RootObjectDescriptor, int)>();
         private readonly Dictionary<IntPtr, Type> _klassToClrCache = new Dictionary<IntPtr, Type>();
+        private readonly Dictionary<(IntPtr Klass, string Field), int> _nativeFieldOffsetCache = new Dictionary<(IntPtr, string), int>();
 
         public Il2CppRuntimeBridge(Action<string> log = null)
         {
@@ -159,6 +162,9 @@ namespace UniTrans.IL2CPP.Inspector
             Action<RootObjectDescriptor, int> addByTier)
         {
             var found = Il2CppUnityHelper.FindObjectsOfType(baseUnityType, useResources);
+            var collected = new List<(RootObjectDescriptor Desc, Type ClrType, int Tier)>(found.Length);
+            var soTypeCounts = useResources ? new Dictionary<Type, int>() : null;
+
             for (int i = 0; i < found.Length; i++)
             {
                 var uo = found[i];
@@ -184,7 +190,29 @@ namespace UniTrans.IL2CPP.Inspector
                     SceneName = sceneName,
                     Instance = typed
                 };
-                addByTier(desc, PresetKeywords.GetRootScanTier($"{objName}.{fullName}"));
+                if (soTypeCounts != null)
+                {
+                    soTypeCounts.TryGetValue(clrType, out int c);
+                    soTypeCounts[clrType] = c + 1;
+                }
+                collected.Add((desc, clrType, PresetKeywords.GetRootScanTier($"{objName}.{fullName}")));
+            }
+
+            // Detect multi-instance static ScriptableObject catalogs (>= 8 instances of the exact same class,
+            // e.g. 70 CharacterEventObject / 40 ItemDataObject / 25 GalleryDataObject) across ANY Unity game!
+            for (int i = 0; i < collected.Count; i++)
+            {
+                var (desc, clrType, tier) = collected[i];
+                if (soTypeCounts != null && soTypeCounts.TryGetValue(clrType, out int count) && count >= 8)
+                {
+                    var lower = (clrType.Name ?? string.Empty).ToLowerInvariant();
+                    bool looksLiveState = lower.Contains("playerdata") || lower.Contains("savedata") ||
+                                          lower.Contains("userdata") || lower.Contains("gamestate") ||
+                                          lower.Contains("party") || lower.Contains("heroine") || lower.Contains("actor");
+                    if (!looksLiveState)
+                        desc.RootKind = "ScriptableObjectCatalog";
+                }
+                addByTier(desc, tier);
             }
         }
 
@@ -270,12 +298,148 @@ namespace UniTrans.IL2CPP.Inspector
             return obj;
         }
 
+        public bool IsNativeFieldPointerBroken(Type declaringType, string propName, bool isStatic)
+        {
+            if (declaringType == null || string.IsNullOrEmpty(propName)) return false;
+            try
+            {
+                var fi = declaringType.GetField(
+                    "NativeFieldInfoPtr_" + propName,
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly);
+                if (fi == null) return false;
+                var ptr = (IntPtr)fi.GetValue(null);
+                if (ptr == IntPtr.Zero) return true;
+                if (!isStatic && !declaringType.IsValueType)
+                {
+                    int off = (int)Il2CppInterop.Runtime.IL2CPP.il2cpp_field_get_offset(ptr);
+                    if (off < IntPtr.Size * 2) return true;
+                }
+            }
+            catch { return true; }
+            return false;
+        }
+
+        private bool TryResolveRuntimeFieldOffset(IntPtr objPtr, string fieldName, out int offset)
+        {
+            offset = -1;
+            if (objPtr == IntPtr.Zero || string.IsNullOrEmpty(fieldName)) return false;
+            try
+            {
+                IntPtr klass = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(objPtr);
+                if (klass == IntPtr.Zero) return false;
+
+                var cacheKey = (klass, fieldName);
+                if (_nativeFieldOffsetCache.TryGetValue(cacheKey, out int cached))
+                {
+                    offset = cached;
+                    return offset >= IntPtr.Size * 2;
+                }
+
+                int resolved = -1;
+                IntPtr cur = klass;
+                int guard = 0;
+                while (cur != IntPtr.Zero && guard++ < 8)
+                {
+                    IntPtr fieldPtr = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_field_from_name(cur, fieldName);
+                    if (fieldPtr != IntPtr.Zero)
+                    {
+                        int off = (int)Il2CppInterop.Runtime.IL2CPP.il2cpp_field_get_offset(fieldPtr);
+                        if (off >= IntPtr.Size * 2 && off < 65536)
+                        {
+                            resolved = off;
+                            break;
+                        }
+                    }
+                    cur = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_parent(cur);
+                }
+
+                _nativeFieldOffsetCache[cacheKey] = resolved;
+                offset = resolved;
+                return offset >= IntPtr.Size * 2;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public bool TryReadInstancePrimitiveField(object instance, string fieldName, Type expectedType, out object value)
+        {
+            value = null;
+            if (!(instance is Il2CppObjectBase il2) || il2.Pointer == IntPtr.Zero || expectedType == null)
+                return false;
+            if (!TryResolveRuntimeFieldOffset(il2.Pointer, fieldName, out int offset))
+                return false;
+
+            try
+            {
+                IntPtr addr = IntPtr.Add(il2.Pointer, offset);
+                Type rawType = expectedType.IsEnum ? Enum.GetUnderlyingType(expectedType) : expectedType;
+                object rawVal;
+                if (rawType == typeof(int)) rawVal = Marshal.ReadInt32(addr);
+                else if (rawType == typeof(uint)) rawVal = unchecked((uint)Marshal.ReadInt32(addr));
+                else if (rawType == typeof(long)) rawVal = Marshal.ReadInt64(addr);
+                else if (rawType == typeof(ulong)) rawVal = unchecked((ulong)Marshal.ReadInt64(addr));
+                else if (rawType == typeof(short)) rawVal = Marshal.ReadInt16(addr);
+                else if (rawType == typeof(ushort)) rawVal = unchecked((ushort)Marshal.ReadInt16(addr));
+                else if (rawType == typeof(byte)) rawVal = Marshal.ReadByte(addr);
+                else if (rawType == typeof(sbyte)) rawVal = unchecked((sbyte)Marshal.ReadByte(addr));
+                else if (rawType == typeof(bool)) rawVal = Marshal.ReadByte(addr) != 0;
+                else if (rawType == typeof(float)) rawVal = BitConverter.Int32BitsToSingle(Marshal.ReadInt32(addr));
+                else if (rawType == typeof(double)) rawVal = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(addr));
+                else return false;
+
+                value = expectedType.IsEnum ? Enum.ToObject(expectedType, rawVal) : rawVal;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public bool TryWriteInstancePrimitiveField(object instance, string fieldName, Type expectedType, object value)
+        {
+            if (!(instance is Il2CppObjectBase il2) || il2.Pointer == IntPtr.Zero || expectedType == null || value == null)
+                return false;
+            if (!TryResolveRuntimeFieldOffset(il2.Pointer, fieldName, out int offset))
+                return false;
+
+            try
+            {
+                IntPtr addr = IntPtr.Add(il2.Pointer, offset);
+                Type rawType = expectedType.IsEnum ? Enum.GetUnderlyingType(expectedType) : expectedType;
+                object rawVal = expectedType.IsEnum ? Convert.ChangeType(value, rawType) : value;
+
+                if (rawType == typeof(int)) Marshal.WriteInt32(addr, Convert.ToInt32(rawVal));
+                else if (rawType == typeof(uint)) Marshal.WriteInt32(addr, unchecked((int)Convert.ToUInt32(rawVal)));
+                else if (rawType == typeof(long)) Marshal.WriteInt64(addr, Convert.ToInt64(rawVal));
+                else if (rawType == typeof(ulong)) Marshal.WriteInt64(addr, unchecked((long)Convert.ToUInt64(rawVal)));
+                else if (rawType == typeof(short)) Marshal.WriteInt16(addr, Convert.ToInt16(rawVal));
+                else if (rawType == typeof(ushort)) Marshal.WriteInt16(addr, unchecked((short)Convert.ToUInt16(rawVal)));
+                else if (rawType == typeof(byte)) Marshal.WriteByte(addr, Convert.ToByte(rawVal));
+                else if (rawType == typeof(sbyte)) Marshal.WriteByte(addr, unchecked((byte)Convert.ToSByte(rawVal)));
+                else if (rawType == typeof(bool)) Marshal.WriteByte(addr, Convert.ToBoolean(rawVal) ? (byte)1 : (byte)0);
+                else if (rawType == typeof(float)) Marshal.WriteInt32(addr, BitConverter.SingleToInt32Bits(Convert.ToSingle(rawVal)));
+                else if (rawType == typeof(double)) Marshal.WriteInt64(addr, BitConverter.DoubleToInt64Bits(Convert.ToDouble(rawVal)));
+                else return false;
+
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public bool IsAlive(object obj) => Il2CppUnityHelper.IsUnityObjectAlive(obj);
 
         public bool IsUnityEngineType(Type type)
         {
             if (type == null) return false;
             var ns = type.Namespace ?? string.Empty;
+            if (ns.StartsWith("Il2CppSystem.Collections", StringComparison.Ordinal))
+                return false;
             return ns.StartsWith("UnityEngine", StringComparison.Ordinal) ||
                    ns.StartsWith("TMPro", StringComparison.Ordinal) ||
                    ns.StartsWith("Il2CppSystem", StringComparison.Ordinal);

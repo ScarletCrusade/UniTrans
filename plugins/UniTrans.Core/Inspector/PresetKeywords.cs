@@ -14,17 +14,19 @@ namespace UniTrans.Core.Inspector
         {
             ["money"] = new[]
             {
-                "money", "gold", "coin", "yen", "cash", "credit", "fund", "currency", "wealth",
+                "money", "gold", "coin", "yen", "cash", "credit", "fund", "funds", "currency", "wealth",
                 "shojikin", "okane", "kane", "golds", "wallet", "gem", "diamond", "silver",
-                "所持金", "お金", "資金", "通貨"
+                "所持金", "お金", "資金", "通貨", "金錢"
             },
             ["stats"] = new[]
             {
                 "hp", "mp", "sp", "ep", "exp", "level", "lv", "atk", "def", "str", "agi", "vit",
                 "dex", "luk", "int", "stamina", "energy", "ap", "bp", "tp", "point", "pt", "score",
-                "skill", "status", "param", "power", "maxhp", "maxmp", "fatigue", "stress", "charm",
-                "physique", "intelligence", "virtue", "actionpoint", "action",
-                "体力", "気力", "経験値", "レベル", "攻撃", "防御"
+                "skill", "status", "param", "parameter", "parameters", "power", "maxhp", "maxmp",
+                "fatigue", "stress", "charm", "charisma", "physique", "intelligence", "virtue",
+                "actionpoint", "subs", "subscriber", "subscribers", "fan", "fans",
+                "gaming", "dancing", "sing", "planning", "conversation",
+                "体力", "気力", "経験値", "レベル", "攻撃", "防御", "魅力"
             },
             ["affection_lust"] = new[]
             {
@@ -38,7 +40,7 @@ namespace UniTrans.Core.Inspector
             ["flags_unlock"] = new[]
             {
                 "flag", "unlock", "gallery", "cg", "allcg", "recall", "clear", "ending",
-                "event", "route", "debug", "cheat", "album", "omake",
+                "event", "consumed", "route", "debug", "cheat", "album", "omake",
                 "kaisou", "memory", "completed", "quest", "stage",
                 "superman", "god", "collider", "golden", "finger", "achievement", "photo",
                 "回想", "解放", "フラグ", "シーン", "実績"
@@ -64,7 +66,9 @@ namespace UniTrans.Core.Inspector
         {
             "config_", "configinfo", "cginfo", "masterdata", "mastertable", "staticdata",
             "tabledata", "datatable", "gamedefine", "define", "template", "desc_", "newsinfo",
-            "eventtalk", "eventaction", "virtuecginfo", "npccginfo", "spreadsheet", "csv", "jsonconfig"
+            "eventtalk", "eventaction", "virtuecginfo", "npccginfo", "spreadsheet", "csv", "jsonconfig",
+            "preferenceobject", "gamepreference", "eventobject", "taskobject", "actionobject",
+            "itemdataobject", "gallerydataobject", "parameterobject", "encounterobject", "dialogobject"
         };
 
         private static readonly string[] GraphicAssetNoiseHints =
@@ -99,10 +103,25 @@ namespace UniTrans.Core.Inspector
             if (type == null) return false;
             var name = type.Name ?? string.Empty;
             var lower = name.ToLowerInvariant();
+
+            // Never treat live player/save runtime data containers as static config tables!
+            if (lower.Contains("playerdata") || lower.Contains("savedata") || lower.Contains("userdata") ||
+                lower.Contains("gamestate") || lower.Contains("runtimedata") || lower.Contains("savemgr"))
+            {
+                return false;
+            }
+
             if (lower.EndsWith("cginfo") || lower.EndsWith("configinfo") || lower.EndsWith("masterdata") ||
                 lower.EndsWith("tabledata") || lower.EndsWith("datatable") || lower.StartsWith("config_") ||
                 (lower.StartsWith("language") && lower.Contains("cg")) ||
-                lower.StartsWith("eventtalk") || lower.StartsWith("eventaction"))
+                lower.StartsWith("eventtalk") || lower.StartsWith("eventaction") ||
+                lower.EndsWith("preferenceobject") || lower.EndsWith("preferences") ||
+                lower.EndsWith("eventobject") || lower.EndsWith("taskobject") ||
+                lower.EndsWith("actionobject") || lower.EndsWith("itemdataobject") ||
+                lower.EndsWith("gallerydataobject") || lower.EndsWith("parameterobject") ||
+                lower.EndsWith("encounterobject") || lower.EndsWith("dialogobject") ||
+                lower.EndsWith("settingobject") || lower.EndsWith("configobject") ||
+                lower.EndsWith("catalog") || lower.EndsWith("database"))
             {
                 return true;
             }
@@ -255,12 +274,96 @@ namespace UniTrans.Core.Inspector
                    l == "amount" || l == "m_amount" || l == "count" || l == "m_count" || l == "num";
         }
 
-        private static bool IsIdentityMetadataFieldName(string name)
+        public static bool IsNoiseMetadataFieldName(string name)
         {
             var l = (name ?? string.Empty).ToLowerInvariant();
             return l == "key" || l == "m_key" || l == "_key" ||
                    l == "id" || l == "m_id" || l == "_id" ||
-                   l == "guid" || l == "m_guid" || l == "name" || l == "m_name";
+                   l == "altid" || l == "m_altid" ||
+                   l == "guid" || l == "m_guid" ||
+                   l == "name" || l == "m_name" || l == "altname" || l == "m_altname" ||
+                   l == "note" || l == "m_note" ||
+                   l == "desc" || l == "description" || l == "m_description" ||
+                   l == "title" || l == "m_title" ||
+                   l == "label" || l == "m_label" ||
+                   l == "siblingindex" || l == "m_siblingindex" ||
+                   l == "priority" || l == "m_priority" ||
+                   l == "type" || l == "m_type" ||
+                   l == "category" || l == "m_category" ||
+                   l == "ownerid" || l == "m_ownerid" ||
+                   l == "lang" || l == "language" || l == "term" || l == "format" || l == "formula" ||
+                   l == "version" || l == "path" || l == "hash" ||
+                   l == "index" || l == "m_index" ||
+                   l == "lineage" || l == "m_lineage" ||
+                   l == "requireperiodunit" ||
+                   l == "hidegainparam" || l == "m_hidegainparam" ||
+                   l == "usefirstrewardasgainparamhint" || l == "usefirstrewardmodeinparamhint" ||
+                   l == "usedicinganimation" || l == "m_usedicinganimation" ||
+                   l == "usetransitionvideo" || l == "m_usetransitionvideo" ||
+                   l == "saveplayerprefoncompleted" || l == "m_saveplayerprefoncompleted" ||
+                   l == "availableindemo" || l == "m_availableindemo" ||
+                   l == "achievementid" || l == "m_achievementid" ||
+                   l == "checkachievementid" || l == "m_checkachievementid";
+        }
+
+        public static bool IsAllCapsConstantName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name.Length < 4 || name.IndexOf('_') < 0)
+                return false;
+            int upper = 0;
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (c >= 'a' && c <= 'z') return false;
+                if (c >= 'A' && c <= 'Z') upper++;
+            }
+            return upper >= 2;
+        }
+
+        /// <summary>
+        /// Returns ONLY the immediate parent container/field name (e.g. "m_parameters" for
+        /// "...m_parameters[1:para_101].m_value" or "goodsCount" for "...goodsCount[coin]")
+        /// so distant ancestor class names like "StreamingInvolveEventObject" never leak
+        /// into unrelated metadata fields inside them.
+        /// </summary>
+        public static string ExtractImmediateParentSegment(string fullPath)
+        {
+            if (string.IsNullOrEmpty(fullPath)) return string.Empty;
+            string p = fullPath;
+
+            // Strip generic leaf ".m_value" / ".Value" if preceded by "[...]"
+            int lastDot = p.LastIndexOf('.');
+            if (lastDot > 0)
+            {
+                string rawLeaf = p.Substring(lastDot + 1);
+                string beforeLeaf = p.Substring(0, lastDot);
+                if (IsGenericValueFieldName(rawLeaf) && beforeLeaf.EndsWith("]", StringComparison.Ordinal))
+                {
+                    p = beforeLeaf;
+                }
+            }
+
+            // Strip trailing "[...]"
+            if (p.EndsWith("]", StringComparison.Ordinal))
+            {
+                int open = p.LastIndexOf('[');
+                if (open > 0)
+                    p = p.Substring(0, open);
+            }
+            else
+            {
+                int dot = p.LastIndexOf('.');
+                if (dot <= 0) return string.Empty;
+                p = p.Substring(0, dot);
+                if (p.EndsWith("]", StringComparison.Ordinal))
+                {
+                    int open = p.LastIndexOf('[');
+                    if (open > 0) p = p.Substring(0, open);
+                }
+            }
+
+            int segDot = p.LastIndexOf('.');
+            return segDot >= 0 && segDot < p.Length - 1 ? p.Substring(segDot + 1) : p;
         }
 
         /// <summary>
@@ -378,17 +481,25 @@ namespace UniTrans.Core.Inspector
                     }
                 }
 
-                // Fallback: also allow matching the immediate parent field name for non-dictionary fields (e.g. PlayerWallet.amount),
-                // but NEVER let a labeled list item's key/id/name metadata string (e.g. [0:currency].m_key) inherit its parent's label!
-                if (!hit && !fullPath.EndsWith("]", StringComparison.Ordinal) && !IsIdentityMetadataFieldName(leaf))
+                // Fallback: ONLY check the IMMEDIATE parent container/field name (e.g. m_parameters[...].m_value -> "m_parameters",
+                // PlayerWallet.amount -> "PlayerWallet"), and NEVER match noisy metadata leaves (m_note, m_key, description, type)!
+                if (!hit && !IsNoiseMetadataFieldName(leaf))
                 {
-                    var fullTokens = TokenizeIdentifier(fullPath);
-                    for (int i = 0; i < keywords.Length; i++)
+                    string rawLeaf = fullPath.LastIndexOf('.') >= 0 ? fullPath.Substring(fullPath.LastIndexOf('.') + 1) : fullPath;
+                    if (!IsNoiseMetadataFieldName(rawLeaf))
                     {
-                        if (keywords[i].Length >= 4 && MatchesKeywordSmart(fullPath, fullTokens, keywords[i]))
+                        string parentSeg = ExtractImmediateParentSegment(fullPath);
+                        if (!string.IsNullOrEmpty(parentSeg))
                         {
-                            hit = true;
-                            break;
+                            var parentTokens = TokenizeIdentifier(parentSeg);
+                            for (int i = 0; i < keywords.Length; i++)
+                            {
+                                if (keywords[i].Length >= 4 && MatchesKeywordSmart(parentSeg, parentTokens, keywords[i]))
+                                {
+                                    hit = true;
+                                    break;
+                                }
+                            }
                         }
                     }
                 }

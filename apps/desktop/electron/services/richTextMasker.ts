@@ -6,7 +6,7 @@
  */
 
 const TAG_REGEX =
-  /<\/?(?:color|size|b|i|u|s|sup|sub|mark|align|alpha|cspace|font|indent|line-height|line-indent|link|lowercase|uppercase|smallcaps|margin|mspace|nobr|noparse|page|pos|rotate|space|sprite|style|voffset|width|material|quad|br|param|ruby|rt)(?:=[^>]*)?\s*\/?>/gi;
+  /<\/?(?:color|size|b|i|u|s|sup|sub|mark|align|alpha|cspace|font|indent|line-height|line-indent|link|lowercase|uppercase|smallcaps|margin|mspace|nobr|noparse|page|pos|rotate|space|sprite|style|voffset|width|material|quad|br|param|ruby|rt)(?:[\s=][^>]*)?\s*\/?>/gi;
 
 const RUBY_ATTR_REGEX = /<ruby=[^>]+>([\s\S]*?)<\/ruby>/gi;
 const RUBY_RT_REGEX = /<ruby>([\s\S]*?)<rt>[\s\S]*?<\/rt><\/ruby>/gi;
@@ -15,7 +15,7 @@ const PLACEHOLDER_REGEX =
   /(\{\d+(?::[^}]*)?\}|(?<!\d)%[-+#0]*\d*(?:\.\d+)?(?:[diuoxXfFeEgGcs]|%)(?![A-Za-z])|\\[nrt])/g;
 
 const OUTER_TAG_REGEX =
-  /^(<(?<openName>color|size|b|i|align|font|style)(?:=[^>]*)?>)([\s\S]*)(<\/(?<closeName>color|size|b|i|align|font|style)>)$/i;
+  /^(<(?<openName>color|size|b|i|align|font|style)(?:[\s=][^>]*)?>)([\s\S]*)(<\/(?<closeName>color|size|b|i|align|font|style)>)$/i;
 
 const TOKEN_RESTORE_REGEX = /⟪\s*(\d+)\s*⟫|\[\s*\[\s*[Tt]\s*(\d+)\s*\]\s*\]/g;
 
@@ -87,6 +87,48 @@ export function hasResidualRichTextTokens(text: string): boolean {
   if (!text) return false;
   TOKEN_RESTORE_REGEX.lastIndex = 0;
   return TOKEN_RESTORE_REGEX.test(text);
+}
+
+export function stripAllRichTextTags(raw: string): string {
+  if (!raw) return '';
+  const noRuby = raw.replace(RUBY_ATTR_REGEX, '$1').replace(RUBY_RT_REGEX, '$1');
+  return noRuby.replace(TAG_REGEX, '');
+}
+
+/**
+ * Detects legacy corrupted translation entries that should be pruned from cache so the game
+ * displays untouched icons or re-translates cleanly:
+ * - Pure tag/number strings with no translatable letters (e.g. `<sprite name=rank_a>`, `<sprite name=gold>100`)
+ * - Broken `<sprite ...>` tags mangled by older regex (e.g. `<tên sprite=rank_d>`)
+ * - Legacy v1.2.2 `% a` / `% L` printf-corrupted entries (e.g. `Mở khóa ở mức 100% a`, `40% Acủa`)
+ */
+export function isCorruptedCachedTranslation(original: string, translated: string): boolean {
+  if (!original || !translated) return false;
+
+  // 1. If stripping all valid Unity/TMP tags leaves zero letters, it should NEVER be in the translation cache
+  const visible = stripAllRichTextTags(original).trim();
+  if (!/\p{L}/u.test(visible)) {
+    return true;
+  }
+
+  // 2. If original had <sprite ...> (or other space-attributed TMP tags), ensure every original sprite tag survives intact
+  const origSprites = original.match(/<sprite[\s=][^>]*>/gi);
+  if (origSprites && origSprites.length > 0) {
+    for (const tag of origSprites) {
+      if (!translated.includes(tag)) {
+        return true;
+      }
+    }
+  }
+
+  // 3. Detect v1.2.2 printf-placeholder corruption on "40% Affection" / "100% affection"
+  if (/\d+%\s+[A-Za-z]{3,}/.test(original)) {
+    if (/%[A-Za-z]của|%\s*[A-Za-z]{1,2}\s*$/i.test(translated)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**

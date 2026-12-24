@@ -21,7 +21,7 @@ namespace UniTrans.Core.Translation
     public static class RichTextProcessor
     {
         private static readonly Regex TagRegex = new Regex(
-            @"<\/?(?:color|size|b|i|u|s|sup|sub|mark|align|alpha|cspace|font|indent|line-height|line-indent|link|lowercase|uppercase|smallcaps|margin|mspace|nobr|noparse|page|pos|rotate|space|sprite|style|voffset|width|material|quad|br|param|ruby|rt)(?:=[^>]*)?\s*\/?>",
+            @"<\/?(?:color|size|b|i|u|s|sup|sub|mark|align|alpha|cspace|font|indent|line-height|line-indent|link|lowercase|uppercase|smallcaps|margin|mspace|nobr|noparse|page|pos|rotate|space|sprite|style|voffset|width|material|quad|br|param|ruby|rt)(?:[\s=][^>]*)?\s*\/?>",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex RubyAttrRegex = new Regex(
@@ -37,7 +37,7 @@ namespace UniTrans.Core.Translation
             RegexOptions.Compiled);
 
         private static readonly Regex OuterTagRegex = new Regex(
-            @"^(?<open><(?:color|size|b|i|align|font|style)(?:=[^>]*)?>)(?<inner>[\s\S]*)(?<close><\/(?:color|size|b|i|align|font|style)>)$",
+            @"^(?<open><(?:color|size|b|i|align|font|style)(?:[\s=][^>]*)?>)(?<inner>[\s\S]*)(?<close><\/(?:color|size|b|i|align|font|style)>)$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         // Restores placeholder tokens even if Google/Bing/AI adds spaces or changes case (e.g. [[ T0 ]], [[t0]], ⟪0⟫)

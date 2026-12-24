@@ -131,19 +131,47 @@ namespace UniTrans.Mono.Inspector
             try { allSos = Resources.FindObjectsOfTypeAll<ScriptableObject>(); }
             catch { allSos = Array.Empty<ScriptableObject>(); }
 
+            var soTypeCounts = new Dictionary<Type, int>();
+            var validSos = new List<(ScriptableObject Obj, Type ClrType)>();
             for (int i = 0; i < allSos.Length; i++)
             {
-                var so = allSos[i];
-                if (so == null) continue;
-                var type = so.GetType();
-                if (IsIgnoredAssembly(type.Assembly.GetName().Name ?? "")) continue;
-                if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(type)) continue;
-                if (!seenInstances.Add(so.GetInstanceID())) continue;
+                try
+                {
+                    var so = allSos[i];
+                    if (so == null) continue;
+                    var type = so.GetType();
+                    if (IsIgnoredAssembly(type.Assembly.GetName().Name ?? "")) continue;
+                    if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(type)) continue;
+                    if (!seenInstances.Add(so.GetInstanceID())) continue;
+
+                    soTypeCounts.TryGetValue(type, out int c);
+                    soTypeCounts[type] = c + 1;
+                    validSos.Add((so, type));
+                }
+                catch { }
+            }
+
+            for (int i = 0; i < validSos.Count; i++)
+            {
+                var (so, type) = validSos[i];
+                string kind = "ScriptableObject";
+                if (soTypeCounts.TryGetValue(type, out int count) && count >= 8)
+                {
+                    var lower = (type.Name ?? string.Empty).ToLowerInvariant();
+                    bool looksLiveState = lower.Contains("playerdata") || lower.Contains("savedata") ||
+                                          lower.Contains("userdata") || lower.Contains("gamestate") ||
+                                          lower.Contains("party") || lower.Contains("heroine") || lower.Contains("actor");
+                    if (!looksLiveState)
+                        kind = "ScriptableObjectCatalog";
+                }
+
+                string soName = string.Empty;
+                try { soName = so.name ?? string.Empty; } catch { }
 
                 yield return new RootObjectDescriptor
                 {
-                    Name = string.IsNullOrEmpty(so.name) ? type.Name : $"{so.name}({type.Name})",
-                    RootKind = "ScriptableObject",
+                    Name = string.IsNullOrEmpty(soName) ? type.Name : $"{soName}({type.Name})",
+                    RootKind = kind,
                     SceneName = "Assets",
                     Instance = so
                 };

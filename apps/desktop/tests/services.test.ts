@@ -15,7 +15,13 @@ import {
   TranslationHub,
 } from '../electron/services/translationHub';
 import { DICTIONARIES } from '../src/i18n/translations';
-import { ensureUnmaskedRichText, maskRichText, unmaskRichText } from '../electron/services/richTextMasker';
+import {
+  ensureUnmaskedRichText,
+  isCorruptedCachedTranslation,
+  maskRichText,
+  stripAllRichTextTags,
+  unmaskRichText,
+} from '../electron/services/richTextMasker';
 import {
   computeUnityPlayerPrefsHash,
   SaveInspectorService,
@@ -199,6 +205,62 @@ describe('Translation Hub Helpers (Glossary, LLM JSON Parser, MTool Import/Expor
     expect(store.getTranslations('g1', 'vi')[orig].translated).toContain('Một người đàn ông');
   });
 
+  it('masks space-attributed <sprite name=...> tags and auto-prunes legacy corrupted cache entries', () => {
+    const spriteOnly = '<sprite name=rank_d>';
+    expect(stripAllRichTextTags(spriteOnly)).toBe('');
+    expect(isCorruptedCachedTranslation(spriteOnly, '<tên sprite=rank_d>')).toBe(true);
+    expect(isCorruptedCachedTranslation('<sprite name=gold>100', '<tên sprite=vàng>100')).toBe(true);
+    expect(isCorruptedCachedTranslation('Unlocks at 100% affection', 'Mở khóa ở mức 100% a')).toBe(true);
+
+    const mixed = '<voffset=-6><size=120%><sprite name="gold"></size></voffset> Current Funds: 500';
+    const mask = maskRichText(mixed);
+    expect(mask.inlineTokens).toContain('<sprite name="gold">');
+    expect(mask.maskedCore).not.toContain('sprite');
+    const restored = unmaskRichText(mask, '[[T0]][[T1]][[T2]][[T3]][[T4]] Tiền hiện có: 500');
+    expect(restored).toContain('<sprite name="gold">');
+    expect(isCorruptedCachedTranslation(mixed, restored)).toBe(false);
+
+    // Verify ProfileStore auto-prunes corrupted sprite & 100% a entries on load while preserving valid ones
+    const dataDir = makeTempDir('unitrans-sprite-heal-');
+    const store = new ProfileStore(dataDir);
+    const profDir = store.getGameProfileDir('vlover');
+    fs.writeFileSync(
+      path.join(profDir, 'translations.json'),
+      JSON.stringify({
+        '<sprite name=rank_d>': {
+          original: '<sprite name=rank_d>',
+          translated: '<tên sprite=rank_d>',
+          componentType: 'TMP',
+          sceneName: 'Main',
+          manual: false,
+          updatedAt: new Date().toISOString(),
+        },
+        'Unlocks at 100% affection': {
+          original: 'Unlocks at 100% affection',
+          translated: 'Mở khóa ở mức 100% a',
+          componentType: 'TMP',
+          sceneName: 'Main',
+          manual: false,
+          updatedAt: new Date().toISOString(),
+        },
+        [mixed]: {
+          original: mixed,
+          translated: restored,
+          componentType: 'TMP',
+          sceneName: 'Main',
+          manual: false,
+          updatedAt: new Date().toISOString(),
+        },
+      }),
+      'utf-8'
+    );
+
+    const cleaned = store.getTranslations('vlover', 'vi');
+    expect(cleaned['<sprite name=rank_d>']).toBeUndefined();
+    expect(cleaned['Unlocks at 100% affection']).toBeUndefined();
+    expect(cleaned[mixed]?.translated).toBe(restored);
+  });
+
   it('has complete 4-language UI dictionaries (en, vi, zh, ja)', () => {
     const baseKeys = Object.keys(DICTIONARIES.en).sort();
     for (const lang of ['vi', 'zh', 'ja'] as const) {
@@ -262,6 +324,38 @@ describe('Save Inspector & Unity PlayerPrefs Utilities', () => {
     expect(inspector.restoreBackup('game1', backup.id)).toBe(true);
     const read3 = inspector.readSaveFile(saveFile);
     expect(JSON.parse(read3.content).money.value).toBe(500);
+  });
+
+  it('reads, edits, and re-encodes 2-line Header + Base64-GZip JSON Unity save files (e.g. V-Lover)', () => {
+    const dataDir = makeTempDir('unitrans-data-');
+    const saveDir = makeTempDir('unitrans-save-');
+    const store = new ProfileStore(dataDir);
+    const inspector = new SaveInspectorService(store);
+
+    const saveFile = path.join(saveDir, 'save1.save');
+    const header = { saveName: 'save1', dayPass: 1, format: 1 };
+    const data = { m_actionPointAmount: 7, m_player: { m_parameters: [{ m_key: 'para_101', m_value: 500 }] } };
+    const b64 = zlib.gzipSync(Buffer.from(JSON.stringify(data), 'utf-8')).toString('base64');
+    fs.writeFileSync(saveFile, `${JSON.stringify(header)}\n${b64}`, 'utf-8');
+
+    const read1 = inspector.readSaveFile(saveFile);
+    expect(read1.format).toBe('header-gzip-json');
+    const parsed = JSON.parse(read1.content);
+    expect(parsed.header.saveName).toBe('save1');
+    expect(parsed.data.m_player.m_parameters[0].m_value).toBe(500);
+
+    parsed.data.m_player.m_parameters[0].m_value = 999999;
+    const backup = inspector.writeSaveFileWithBackup('vlover', saveFile, JSON.stringify(parsed, null, 2), 'header-gzip-json');
+    expect(fs.existsSync(backup.backupPath)).toBe(true);
+
+    // Raw file must still be 2-line JSON header + H4sI... base64 gzip!
+    const rawLines = fs.readFileSync(saveFile, 'utf-8').split('\n');
+    expect(rawLines.length).toBe(2);
+    expect(JSON.parse(rawLines[0]).saveName).toBe('save1');
+    expect(rawLines[1].startsWith('H4sI')).toBe(true);
+
+    const read2 = inspector.readSaveFile(saveFile);
+    expect(JSON.parse(read2.content).data.m_player.m_parameters[0].m_value).toBe(999999);
   });
 
   it('discovers saves inside *_Data/*.dat and BackupsFile_* folders automatically', () => {

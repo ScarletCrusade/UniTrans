@@ -39,10 +39,24 @@ namespace UniTrans.Core.Inspector
         object GetObjectIdentityKey(object obj);
     }
 
+    /// <summary>
+    /// Optional extension for IL2CPP bridges to safely read/write native primitive fields
+    /// directly via runtime Il2CppClass* + il2cpp_field_get_offset (verified >= object header size).
+    /// Eliminates BepInEx 6 Il2CppInterop generic-field bugs (e.g. KeyedObject&lt;Int32&gt;.m_value
+    /// returning garbage klass-pointer ints like 539372944 or crashing on write!).
+    /// </summary>
+    public interface INativePrimitiveFieldBridge
+    {
+        bool TryReadInstancePrimitiveField(object instance, string fieldName, Type expectedType, out object value);
+        bool TryWriteInstancePrimitiveField(object instance, string fieldName, Type expectedType, object value);
+        bool IsNativeFieldPointerBroken(Type declaringType, string propName, bool isStatic);
+    }
+
     public enum AccessStepKind
     {
         Field,
         Property,
+        NativePrimitiveField,
         ListIndex,
         DictKey,
         DuckListIndex,
@@ -56,6 +70,8 @@ namespace UniTrans.Core.Inspector
         public AccessStepKind Kind;
         public FieldInfo Field;
         public PropertyInfo Property;
+        public string NativeFieldName;
+        public Type NativeFieldType;
         public MethodInfo IndexGetter;
         public MethodInfo IndexSetter;
         public int ListIndex;
@@ -78,6 +94,11 @@ namespace UniTrans.Core.Inspector
 
         public Type StaticRootType;
         public WeakReference RootRef;
+        // On IL2CPP, BepInEx proxy wrappers are NOT rooted by Unity C++ so a WeakReference gets
+        // collected by .NET 6 Gen-0 GC in milliseconds while the native Unity object is still alive!
+        // Keeping the proxy alive for registered/active entries (with IsAlive() verified on every access)
+        // guarantees stat_write / stat_refresh / stat_freeze / stat_invoke work reliably on IL2CPP.
+        public object RootStrongRef;
         public AccessStep[] Steps;
 
         public object InitialValue;
@@ -91,11 +112,13 @@ namespace UniTrans.Core.Inspector
                 rootObj = null;
                 return true;
             }
-            if (RootRef != null && RootRef.IsAlive)
+            var candidate = RootStrongRef ?? (RootRef != null && RootRef.IsAlive ? RootRef.Target : null);
+            if (candidate != null && bridge.IsAlive(candidate))
             {
-                rootObj = RootRef.Target;
-                return rootObj != null && bridge.IsAlive(rootObj);
+                rootObj = candidate;
+                return true;
             }
+            RootStrongRef = null;
             rootObj = null;
             return false;
         }
@@ -129,8 +152,10 @@ namespace UniTrans.Core.Inspector
 
         private readonly IRuntimeBridge _bridge;
         private readonly IObjectIdentityBridge _identityBridge;
+        private readonly INativePrimitiveFieldBridge _nativeFieldBridge;
         private readonly Dictionary<string, TrackedEntry> _registry = new Dictionary<string, TrackedEntry>(StringComparer.Ordinal);
         private readonly Dictionary<string, FrozenEntry> _freezes = new Dictionary<string, FrozenEntry>(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _idAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private List<TrackedEntry> _activeScanResults = new List<TrackedEntry>();
         private int _nextId = 1;
 
@@ -141,6 +166,7 @@ namespace UniTrans.Core.Inspector
         {
             _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
             _identityBridge = bridge as IObjectIdentityBridge;
+            _nativeFieldBridge = bridge as INativePrimitiveFieldBridge;
         }
 
         // =========================================================================
@@ -160,11 +186,15 @@ namespace UniTrans.Core.Inspector
             int nodesVisited = 0;
             bool budgetHit = false;
             const int maxNodes = 80000;
-            const int maxNodesPerRoot = 4500;
 
             bool queryLooksNumeric = TryParseDouble(query, out var queryNum);
+            string normalizedPreset = (preset ?? string.Empty).Trim().ToLowerInvariant();
+            bool hasPresetOnly = !string.IsNullOrEmpty(normalizedPreset) && string.IsNullOrWhiteSpace(query);
 
-            foreach (var root in _bridge.EnumerateRoots(includeUi))
+            var allRoots = new List<RootObjectDescriptor>(_bridge.EnumerateRoots(includeUi));
+            BuildIdAliasMap(allRoots);
+
+            foreach (var root in allRoots)
             {
                 if (sw.ElapsedMilliseconds >= timeBudgetMs || nodesVisited >= maxNodes)
                 {
@@ -176,13 +206,21 @@ namespace UniTrans.Core.Inspector
                 var rootType = root.StaticType ?? root.Instance?.GetType();
                 if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(rootType))
                     continue;
-                if (hideConfigs && PresetKeywords.IsStaticConfigType(rootType))
+                if (hideConfigs && (root.RootKind == "ScriptableObjectCatalog" || PresetKeywords.IsStaticConfigType(rootType)))
                     continue;
+
+                int tier = PresetKeywords.GetRootScanTier(root.Name);
+                int maxNodesPerRoot = tier == 0 ? 12000 : 3500;
 
                 WalkRoot(root, includeUi, hideConfigs, maxDepth: 7, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref budgetHit, entry =>
                 {
                     if (hideConfigs && entry.Category == "CONFIG_TABLE") return;
                     if (!includeUi && entry.Category == "UI_DISPLAY") return;
+
+                    string rawLeaf = entry.Path.LastIndexOf('.') >= 0 ? entry.Path.Substring(entry.Path.LastIndexOf('.') + 1) : entry.Path;
+                    string leaf = PresetKeywords.ExtractLeafName(entry.Path);
+                    if (hideConfigs && hasPresetOnly && PresetKeywords.IsAllCapsConstantName(rawLeaf))
+                        return;
 
                     bool matched = PresetKeywords.MatchesQueryOrPreset(entry.Path, query, preset, out bool matchedLeaf);
                     if (!matched && string.IsNullOrWhiteSpace(preset) && queryLooksNumeric &&
@@ -192,21 +230,76 @@ namespace UniTrans.Core.Inspector
                         matchedLeaf = true;
                     }
 
-                    if (matched)
+                    if (!matched) return;
+
+                    // Type-aware filtering & ranking for Preset buttons so live editable numbers & bool flags
+                    // ALWAYS dominate instead of static string/enum config constants!
+                    if (hasPresetOnly)
                     {
-                        if (matchedLeaf) entry.PriorityScore += 55;
-                        if (string.Equals(preset, "flags_unlock", StringComparison.OrdinalIgnoreCase) && entry.CurrentValue is bool)
+                        bool isNum = IsNumeric(entry.CurrentValue);
+                        bool isBool = entry.CurrentValue is bool;
+
+                        if (normalizedPreset == "money" || normalizedPreset == "stats" || normalizedPreset == "affection_lust")
                         {
-                            var leafLower = PresetKeywords.ExtractLeafName(entry.Path).ToLowerInvariant();
-                            if (leafLower.Contains("unlock") || leafLower.Contains("cg") || leafLower.Contains("gallery") ||
-                                leafLower.Contains("superman") || leafLower.Contains("cheat") || leafLower.Contains("debug") ||
-                                leafLower.Contains("collider") || leafLower.Contains("god"))
+                            if (!isNum) return;
+                            entry.PriorityScore += 80;
+                        }
+                        else if (normalizedPreset == "inventory")
+                        {
+                            if (isNum)
                             {
-                                entry.PriorityScore += 85;
+                                entry.PriorityScore += 80;
+                            }
+                            else if (isBool && matchedLeaf && !PresetKeywords.IsNoiseMetadataFieldName(rawLeaf))
+                            {
+                                entry.PriorityScore += 25;
+                            }
+                            else if (entry.CurrentValue is string s && matchedLeaf &&
+                                     !PresetKeywords.IsNoiseMetadataFieldName(rawLeaf) &&
+                                     !PresetKeywords.IsNoiseMetadataFieldName(leaf) &&
+                                     s.Length <= 48)
+                            {
+                                entry.PriorityScore -= 15;
+                            }
+                            else
+                            {
+                                return;
                             }
                         }
-                        matches.Add(entry);
+                        else if (normalizedPreset == "flags_unlock")
+                        {
+                            if (isBool)
+                            {
+                                entry.PriorityScore += 90;
+                                var leafLower = leaf.ToLowerInvariant();
+                                if (leafLower.Contains("unlock") || leafLower.Contains("cg") || leafLower.Contains("gallery") ||
+                                    leafLower.Contains("superman") || leafLower.Contains("cheat") || leafLower.Contains("debug") ||
+                                    leafLower.Contains("collider") || leafLower.Contains("god"))
+                                {
+                                    entry.PriorityScore += 85;
+                                }
+                            }
+                            else if (isNum && matchedLeaf)
+                            {
+                                entry.PriorityScore += 40;
+                            }
+                            else if (entry.CurrentValue is string s && matchedLeaf &&
+                                     !PresetKeywords.IsNoiseMetadataFieldName(rawLeaf) &&
+                                     !PresetKeywords.IsNoiseMetadataFieldName(leaf) &&
+                                     s.Length > 0 && s.Length <= 64)
+                            {
+                                entry.PriorityScore -= 10;
+                            }
+                            else
+                            {
+                                return;
+                            }
+                        }
                     }
+
+                    if (matchedLeaf) entry.PriorityScore += 55;
+                    if (PresetKeywords.IsAllCapsConstantName(rawLeaf)) entry.PriorityScore -= 60;
+                    matches.Add(entry);
                 });
             }
 
@@ -278,7 +371,10 @@ namespace UniTrans.Core.Inspector
             string normalizedMode = (mode ?? "exact").ToLowerInvariant();
             string normalizedType = (valueTypeFilter ?? "all").ToLowerInvariant();
 
-            foreach (var root in _bridge.EnumerateRoots(includeUi))
+            var allRoots = new List<RootObjectDescriptor>(_bridge.EnumerateRoots(includeUi));
+            BuildIdAliasMap(allRoots);
+
+            foreach (var root in allRoots)
             {
                 if (sw.ElapsedMilliseconds >= timeBudgetMs || nodesVisited >= maxNodes)
                 {
@@ -289,10 +385,13 @@ namespace UniTrans.Core.Inspector
                 var rootType = root.StaticType ?? root.Instance?.GetType();
                 if (!includeUi && PresetKeywords.IsHeavyNonGameplayType(rootType))
                     continue;
-                if (hideConfigs && PresetKeywords.IsStaticConfigType(rootType))
+                if (hideConfigs && (root.RootKind == "ScriptableObjectCatalog" || PresetKeywords.IsStaticConfigType(rootType)))
                     continue;
 
-                WalkRoot(root, includeUi, hideConfigs, maxDepth: 7, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref budgetHit, entry =>
+                int tier = PresetKeywords.GetRootScanTier(root.Name);
+                int rootBudget = tier == 0 ? 12000 : maxNodesPerRoot;
+
+                WalkRoot(root, includeUi, hideConfigs, maxDepth: 7, visited, sw, timeBudgetMs, maxNodes, rootBudget, ref nodesVisited, ref budgetHit, entry =>
                 {
                     if (hideConfigs && entry.Category == "CONFIG_TABLE") return;
                     if (!includeUi && entry.Category == "UI_DISPLAY") return;
@@ -723,22 +822,32 @@ namespace UniTrans.Core.Inspector
                     return;
             }
 
-            // Skip Unity / Spine / Graphic / Static Config table internals unless explicitly asked
-            if (!includeUi && depth > 0 && (_bridge.IsUnityEngineType(type) || PresetKeywords.IsHeavyNonGameplayType(type)))
-                return;
-            if (hideConfigs && PresetKeywords.IsStaticConfigType(type))
+            // Skip heavy graphic/Spine/UI types before walking collections or members
+            if (!includeUi && depth > 0 && PresetKeywords.IsHeavyNonGameplayType(type))
                 return;
 
-            // 4. Dictionaries (HUGE in Japanese/Chinese Unity games for flags/stats/affection/wallet!)
+            // 4. Dictionaries (MUST run BEFORE IsUnityEngineType so Il2CppSystem.Collections.Generic.Dictionary is NEVER skipped!)
             if (obj is IDictionary dict)
             {
                 int count = 0;
                 int dictCap = hideConfigs && currentPath.ToLowerInvariant().Contains("info") ? 24 : 256;
-                foreach (DictionaryEntry de in dict)
+                var entries = new List<DictionaryEntry>();
+                try
                 {
-                    if (budgetHit || rootCapHit || count++ >= dictCap) break;
+                    foreach (DictionaryEntry de in dict)
+                    {
+                        if (count++ >= dictCap) break;
+                        entries.Add(de);
+                    }
+                }
+                catch { return; }
+
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    if (budgetHit || rootCapHit) break;
+                    var de = entries[i];
                     if (de.Key == null) continue;
-                    string keyLabel = Convert.ToString(de.Key, CultureInfo.InvariantCulture);
+                    string keyLabel = FormatKeyWithAlias(Convert.ToString(de.Key, CultureInfo.InvariantCulture));
                     steps.Add(new AccessStep
                     {
                         Kind = AccessStepKind.DictKey,
@@ -755,7 +864,9 @@ namespace UniTrans.Core.Inspector
             // 5. Lists & Arrays (standard managed IList)
             if (obj is IList list)
             {
-                int listCap = Math.Min(list.Count, hideConfigs && currentPath.ToLowerInvariant().Contains("info") ? 24 : 200);
+                int total;
+                try { total = list.Count; } catch { return; }
+                int listCap = Math.Min(total, hideConfigs && currentPath.ToLowerInvariant().Contains("info") ? 24 : 200);
                 for (int i = 0; i < listCap; i++)
                 {
                     if (budgetHit || rootCapHit) break;
@@ -775,12 +886,18 @@ namespace UniTrans.Core.Inspector
                 return;
             }
 
-            // 5b. Il2CppSystem.Collections.Generic.Dictionary<K, V> (does NOT implement System.Collections.IDictionary!)
+            // 5b. Il2CppSystem.Collections.Generic.Dictionary<K, V> & subclasses (runs BEFORE IsUnityEngineType!)
             if (TryWalkDuckDictionary(root, obj, type, currentPath, steps, depth, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref rootNodes, ref budgetHit, ref rootCapHit, onLeaf))
                 return;
 
-            // 5c. Il2CppSystem.Collections.Generic.List<T> / Il2CppArrayBase<T> (does NOT implement System.Collections.IList!)
+            // 5c. Il2CppSystem.Collections.Generic.List<T> / Il2CppArrayBase<T> & subclasses (runs BEFORE IsUnityEngineType!)
             if (TryWalkDuckList(root, obj, type, currentPath, steps, depth, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref rootNodes, ref budgetHit, ref rootCapHit, onLeaf))
+                return;
+
+            // Skip Unity / Static Config table internals unless explicitly asked
+            if (!includeUi && depth > 0 && _bridge.IsUnityEngineType(type))
+                return;
+            if (hideConfigs && PresetKeywords.IsStaticConfigType(type))
                 return;
 
             // 6. Regular class / struct members
@@ -926,6 +1043,33 @@ namespace UniTrans.Core.Inspector
                         break;
                     }
 
+                    // For IL2CPP generic classes or broken NativeFieldInfoPtr_* primitive fields (e.g. KeyedObject<Int32>.m_value),
+                    // read/write via verified runtime native field offset (>= object header) to avoid klass-pointer garbage & crashes!
+                    bool useNativePrimitive = !isStatic && isIl2CppField && _nativeFieldBridge != null &&
+                                              IsNativePrimitiveType(prop.PropertyType) &&
+                                              (walkType.IsGenericType || _nativeFieldBridge.IsNativeFieldPointerBroken(walkType, prop.Name, false));
+
+                    if (useNativePrimitive)
+                    {
+                        if (_nativeFieldBridge.TryReadInstancePrimitiveField(instance, prop.Name, prop.PropertyType, out var nativeVal))
+                        {
+                            steps.Add(new AccessStep
+                            {
+                                Kind = AccessStepKind.NativePrimitiveField,
+                                Property = prop,
+                                NativeFieldName = prop.Name,
+                                NativeFieldType = prop.PropertyType,
+                                DisplayName = prop.Name
+                            });
+                            WalkObject(root, nativeVal, $"{currentPath}.{prop.Name}", steps, depth + 1, maxDepth, includeUi, hideConfigs, visited, sw, timeBudgetMs, maxNodes, maxNodesPerRoot, ref nodesVisited, ref rootNodes, ref budgetHit, ref rootCapHit, onLeaf);
+                            steps.RemoveAt(steps.Count - 1);
+                        }
+                        continue;
+                    }
+
+                    if (isIl2CppField && _nativeFieldBridge != null && _nativeFieldBridge.IsNativeFieldPointerBroken(walkType, prop.Name, isStatic))
+                        continue;
+
                     object val;
                     try { val = prop.GetValue(instance, null); }
                     catch { continue; }
@@ -968,8 +1112,9 @@ namespace UniTrans.Core.Inspector
             if (root.RootKind == "ScriptableObject") score += 15;
 
             var lowerPath = path.ToLowerInvariant();
-            if (lowerPath.Contains("firstdata") || lowerPath.Contains("goodscount") || lowerPath.Contains("currentdata") || lowerPath.Contains("playerdata"))
-                score += 18;
+            if (lowerPath.Contains("firstdata") || lowerPath.Contains("goodscount") || lowerPath.Contains("currentdata") ||
+                lowerPath.Contains("playerdata") || lowerPath.Contains("savedata"))
+                score += 40;
             if (lowerPath.Contains("historydata") || lowerPath.Contains("coverdata") || lowerPath.Contains("backup"))
                 score -= 20;
 
@@ -990,6 +1135,7 @@ namespace UniTrans.Core.Inspector
                 HasSetter = hasSetter,
                 StaticRootType = root.StaticType,
                 RootRef = root.Instance != null ? new WeakReference(root.Instance) : null,
+                RootStrongRef = root.Instance,
                 Steps = steps.ToArray(),
                 CurrentValue = value,
                 PreviousValue = value,
@@ -1017,6 +1163,13 @@ namespace UniTrans.Core.Inspector
                             break;
                         case AccessStepKind.Property:
                             current = step.Property.GetValue(current, null);
+                            break;
+                        case AccessStepKind.NativePrimitiveField:
+                            if (_nativeFieldBridge != null &&
+                                _nativeFieldBridge.TryReadInstancePrimitiveField(current, step.NativeFieldName, step.NativeFieldType, out var nval))
+                                current = nval;
+                            else
+                                return false;
                             break;
                         case AccessStepKind.ListIndex:
                             if (current is IList list && step.ListIndex >= 0 && step.ListIndex < list.Count)
@@ -1096,6 +1249,13 @@ namespace UniTrans.Core.Inspector
                     {
                         case AccessStepKind.Field: cur = step.Field.GetValue(cur); break;
                         case AccessStepKind.Property: cur = step.Property.GetValue(cur, null); break;
+                        case AccessStepKind.NativePrimitiveField:
+                            if (_nativeFieldBridge == null || !_nativeFieldBridge.TryReadInstancePrimitiveField(cur, step.NativeFieldName, step.NativeFieldType, out cur))
+                            {
+                                error = $"Failed reading native field {step.NativeFieldName}.";
+                                return false;
+                            }
+                            break;
                         case AccessStepKind.ListIndex: cur = ((IList)cur)[step.ListIndex]; break;
                         case AccessStepKind.DictKey: cur = ((IDictionary)cur)[step.DictKey]; break;
                         case AccessStepKind.DuckListIndex: cur = step.IndexGetter.Invoke(cur, new object[] { step.ListIndex }); break;
@@ -1105,7 +1265,8 @@ namespace UniTrans.Core.Inspector
                 }
                 catch (Exception ex)
                 {
-                    error = $"Failed navigating step {step.DisplayName}: {ex.Message}";
+                    var inner = ex.InnerException ?? ex;
+                    error = $"Failed navigating step {step.DisplayName}: {inner.GetType().Name}: {inner.Message}";
                     return false;
                 }
             }
@@ -1152,6 +1313,20 @@ namespace UniTrans.Core.Inspector
                     }
                     var converted = ConvertValue(newValueStr, prop.PropertyType);
                     prop.SetValue(holder, converted, null);
+                }
+                else if (lastStep.Kind == AccessStepKind.NativePrimitiveField)
+                {
+                    if (_nativeFieldBridge == null)
+                    {
+                        error = "Native primitive field bridge unavailable.";
+                        return false;
+                    }
+                    var converted = ConvertValue(newValueStr, lastStep.NativeFieldType);
+                    if (!_nativeFieldBridge.TryWriteInstancePrimitiveField(holder, lastStep.NativeFieldName, lastStep.NativeFieldType, converted))
+                    {
+                        error = $"Safe native write failed for '{lastStep.NativeFieldName}'.";
+                        return false;
+                    }
                 }
                 else
                 {
@@ -1247,6 +1422,10 @@ namespace UniTrans.Core.Inspector
                     {
                         case AccessStepKind.Field: cur = step.Field.GetValue(cur); break;
                         case AccessStepKind.Property: cur = step.Property.GetValue(cur, null); break;
+                        case AccessStepKind.NativePrimitiveField:
+                            if (_nativeFieldBridge == null || !_nativeFieldBridge.TryReadInstancePrimitiveField(cur, step.NativeFieldName, step.NativeFieldType, out cur))
+                                cur = null;
+                            break;
                         case AccessStepKind.ListIndex: cur = ((IList)cur)[step.ListIndex]; break;
                         case AccessStepKind.DictKey: cur = ((IDictionary)cur)[step.DictKey]; break;
                         case AccessStepKind.DuckListIndex: cur = step.IndexGetter.Invoke(cur, new object[] { step.ListIndex }); break;
@@ -1519,6 +1698,18 @@ namespace UniTrans.Core.Inspector
         // =========================================================================
         private void RegisterEntry(TrackedEntry entry)
         {
+            if (_registry.Count > 2500)
+            {
+                // Prune older non-frozen, non-active entries so strong IL2CPP proxy refs stay tightly bounded
+                var keep = new HashSet<string>(_freezes.Keys, StringComparer.Ordinal);
+                for (int i = 0; i < _activeScanResults.Count; i++)
+                    if (!string.IsNullOrEmpty(_activeScanResults[i].Id)) keep.Add(_activeScanResults[i].Id);
+                var toRemove = new List<string>();
+                foreach (var k in _registry.Keys)
+                    if (!keep.Contains(k)) toRemove.Add(k);
+                for (int i = 0; i < toRemove.Count; i++)
+                    _registry.Remove(toRemove[i]);
+            }
             if (string.IsNullOrEmpty(entry.Id))
                 entry.Id = "e_" + (_nextId++);
             _registry[entry.Id] = entry;
@@ -1583,6 +1774,7 @@ namespace UniTrans.Core.Inspector
             {
                 case AccessStepKind.Field: return step.Field.FieldType;
                 case AccessStepKind.Property: return step.Property.PropertyType;
+                case AccessStepKind.NativePrimitiveField: return step.NativeFieldType;
                 case AccessStepKind.ListIndex:
                 case AccessStepKind.DuckListIndex:
                     if (step.IndexGetter != null) return step.IndexGetter.ReturnType;
@@ -1634,6 +1826,12 @@ namespace UniTrans.Core.Inspector
             return t.IsPrimitive || t == typeof(decimal) || t == typeof(string) || t.IsEnum;
         }
 
+        private static bool IsNativePrimitiveType(Type t)
+        {
+            if (t == null || t == typeof(IntPtr) || t == typeof(UIntPtr)) return false;
+            return t.IsPrimitive || t.IsEnum;
+        }
+
         public static bool IsIl2CppFieldBackedProperty(Type declaringType, string propName)
         {
             if (declaringType == null || string.IsNullOrEmpty(propName)) return false;
@@ -1653,6 +1851,20 @@ namespace UniTrans.Core.Inspector
                    name.StartsWith("NativeMethodInfoPtr_", StringComparison.Ordinal) ||
                    name.StartsWith("Il2CppClassPointer", StringComparison.Ordinal) ||
                    name == "Pointer" || name == "ObjectClass" || name == "WasCollected" || name == "m_CachedPtr";
+        }
+
+        private static Type FindGenericAncestorByName(Type type, string nameContains)
+        {
+            var cur = type;
+            int guard = 0;
+            while (cur != null && cur != typeof(object) && guard++ < 6)
+            {
+                var full = cur.FullName ?? cur.Name ?? string.Empty;
+                if (cur.IsGenericType && full.IndexOf(nameContains, StringComparison.Ordinal) >= 0)
+                    return cur;
+                cur = cur.BaseType;
+            }
+            return null;
         }
 
         private bool TryWalkDuckDictionary(
@@ -1676,26 +1888,27 @@ namespace UniTrans.Core.Inspector
             ref bool rootCapHit,
             Action<TrackedEntry> onLeaf)
         {
-            var full = type.FullName ?? string.Empty;
-            if (!type.IsGenericType || full.IndexOf("Dictionary`2", StringComparison.Ordinal) < 0)
+            var dictType = FindGenericAncestorByName(type, "Dictionary`2");
+            if (dictType == null)
                 return false;
 
-            var genArgs = type.GetGenericArguments();
+            var genArgs = dictType.GetGenericArguments();
             if (genArgs.Length != 2) return false;
 
-            var getItem = type.GetMethod("get_Item", BindingFlags.Public | BindingFlags.Instance, null, new[] { genArgs[0] }, null);
-            var setItem = type.GetMethod("set_Item", BindingFlags.Public | BindingFlags.Instance, null, new[] { genArgs[0], genArgs[1] }, null);
-            var getEnum = type.GetMethod("GetEnumerator", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+            var getItem = dictType.GetMethod("get_Item", BindingFlags.Public | BindingFlags.Instance, null, new[] { genArgs[0] }, null);
+            var setItem = dictType.GetMethod("set_Item", BindingFlags.Public | BindingFlags.Instance, null, new[] { genArgs[0], genArgs[1] }, null);
+            var getEnum = dictType.GetMethod("GetEnumerator", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
             if (getItem == null || getEnum == null) return false;
 
+            int yielded = 0;
             try
             {
                 var enumerator = getEnum.Invoke(obj, null);
-                if (enumerator == null) return true;
+                if (enumerator == null) return dictType == type;
                 var enumType = enumerator.GetType();
                 var moveNext = enumType.GetMethod("MoveNext", BindingFlags.Public | BindingFlags.Instance);
                 var currentProp = enumType.GetProperty("Current", BindingFlags.Public | BindingFlags.Instance);
-                if (moveNext == null || currentProp == null) return true;
+                if (moveNext == null || currentProp == null) return dictType == type;
 
                 int count = 0;
                 int dictCap = hideConfigs && currentPath.ToLowerInvariant().Contains("info") ? 24 : 200;
@@ -1717,7 +1930,8 @@ namespace UniTrans.Core.Inspector
                     var v = valProp.GetValue(kv, null);
                     if (k == null || v == null) continue;
 
-                    string keyLabel = Convert.ToString(k, CultureInfo.InvariantCulture);
+                    yielded++;
+                    string keyLabel = FormatKeyWithAlias(Convert.ToString(k, CultureInfo.InvariantCulture));
                     steps.Add(new AccessStep
                     {
                         Kind = AccessStepKind.DuckDictKey,
@@ -1731,7 +1945,10 @@ namespace UniTrans.Core.Inspector
                 }
             }
             catch { }
-            return true;
+
+            // If a custom Dictionary subclass (e.g. lazy KeyedObjects<T>) has 0 runtime dictionary entries,
+            // fall through to WalkMembers so serialized backing lists (m_values) are still inspected!
+            return dictType == type || yielded > 0;
         }
 
         private bool TryWalkDuckList(
@@ -1756,16 +1973,18 @@ namespace UniTrans.Core.Inspector
             Action<TrackedEntry> onLeaf)
         {
             var full = type.FullName ?? string.Empty;
-            bool isIl2CppList = full.StartsWith("Il2CppSystem.Collections.Generic.List`1", StringComparison.Ordinal) ||
+            var listAncestor = FindGenericAncestorByName(type, "Il2CppSystem.Collections.Generic.List`1");
+            bool isIl2CppList = listAncestor != null ||
                                 full.StartsWith("Il2CppInterop.Runtime.InteropTypes.Arrays.Il2Cpp", StringComparison.Ordinal);
             if (!isIl2CppList) return false;
 
-            var countProp = type.GetProperty("Count", BindingFlags.Public | BindingFlags.Instance)
-                            ?? type.GetProperty("Length", BindingFlags.Public | BindingFlags.Instance);
-            var getItem = type.GetMethod("get_Item", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(int) }, null);
+            var targetType = listAncestor ?? type;
+            var countProp = targetType.GetProperty("Count", BindingFlags.Public | BindingFlags.Instance)
+                            ?? targetType.GetProperty("Length", BindingFlags.Public | BindingFlags.Instance);
+            var getItem = targetType.GetMethod("get_Item", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(int) }, null);
             if (countProp == null || getItem == null) return false;
 
-            var setItem = type.GetMethod("set_Item", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(int), getItem.ReturnType }, null);
+            var setItem = targetType.GetMethod("set_Item", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(int), getItem.ReturnType }, null);
 
             int total;
             try { total = Convert.ToInt32(countProp.GetValue(obj, null)); }
@@ -1800,7 +2019,172 @@ namespace UniTrans.Core.Inspector
 
         private static readonly string[] ElementLabelCandidates = { "m_key", "key", "Key", "m_name", "m_id", "id", "Id", "Name" };
 
-        private static string FormatIndexedLabel(int index, object item)
+        /// <summary>
+        /// Dynamically discovers ID -> human-readable label aliases from the game's own static ID constants
+        /// (e.g. PARAM_ID_MONEY = "para_101", PARAM_ID_AFFECTION = "para_109") and parameter/stat ScriptableObject
+        /// definitions (e.g. IdolParameterObject with m_data.id/name) so opaque ID-keyed stats automatically
+        /// display readable names and match Tab 1 Presets across any Unity game!
+        /// </summary>
+        private void BuildIdAliasMap(List<RootObjectDescriptor> roots)
+        {
+            _idAliases.Clear();
+            if (roots == null || roots.Count == 0) return;
+
+            // 1. Scan static string ID constants (e.g. PARAM_ID_MONEY = "para_101")
+            for (int r = 0; r < roots.Count; r++)
+            {
+                var root = roots[r];
+                var t = root.StaticType ?? root.Instance?.GetType();
+                if (t == null) continue;
+                var tn = t.Name ?? string.Empty;
+                if (root.StaticType == null &&
+                    tn.IndexOf("Preference", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    tn.IndexOf("Const", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    tn.IndexOf("Config", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+
+                const BindingFlags sflags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly;
+                try
+                {
+                    foreach (var p in t.GetProperties(sflags))
+                    {
+                        if (!p.CanRead || p.PropertyType != typeof(string) || p.GetIndexParameters().Length > 0) continue;
+                        if (!IsIl2CppFieldBackedProperty(t, p.Name)) continue;
+                        if (!TryExtractConstantAliasLabel(p.Name, out var label)) continue;
+                        try
+                        {
+                            var val = p.GetValue(null, null) as string;
+                            RegisterIdAlias(val, label, overwrite: true);
+                        }
+                        catch { }
+                    }
+                    foreach (var f in t.GetFields(sflags))
+                    {
+                        if (f.FieldType != typeof(string)) continue;
+                        if (!TryExtractConstantAliasLabel(f.Name, out var label)) continue;
+                        try
+                        {
+                            var val = f.GetValue(null) as string;
+                            RegisterIdAlias(val, label, overwrite: true);
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+
+            // 2. Scan Parameter / Stat / Attribute ScriptableObject definition assets (e.g. IdolParameterObject)
+            for (int r = 0; r < roots.Count; r++)
+            {
+                var root = roots[r];
+                if (root.Instance == null) continue;
+                var t = root.Instance.GetType();
+                var tn = t.Name ?? string.Empty;
+                if (tn.IndexOf("Parameter", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    tn.IndexOf("StatData", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    tn.IndexOf("AttributeData", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    tn.IndexOf("ItemData", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+
+                try
+                {
+                    object dataObj = TryReadSimpleMember(root.Instance, "m_data") ?? TryReadSimpleMember(root.Instance, "data") ?? root.Instance;
+                    var idVal = TryReadStringMember(dataObj, "id") ?? TryReadStringMember(dataObj, "m_id") ?? TryReadStringMember(dataObj, "key");
+                    var nameVal = TryReadStringMember(dataObj, "name") ?? TryReadStringMember(dataObj, "m_name") ?? TryReadStringMember(dataObj, "altId");
+
+                    if (!string.IsNullOrWhiteSpace(nameVal) && nameVal.IndexOf('/') >= 0)
+                        nameVal = nameVal.Substring(nameVal.LastIndexOf('/') + 1).Trim();
+
+                    // Also extract from Unity asset naming like "para_106(Gaming).IdolParameterObject"
+                    if ((string.IsNullOrWhiteSpace(nameVal) || string.Equals(nameVal, idVal, StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrEmpty(root.Name))
+                    {
+                        int lp = root.Name.IndexOf('(');
+                        int rp = lp >= 0 ? root.Name.IndexOf(')', lp + 1) : -1;
+                        if (lp > 0 && rp > lp + 1)
+                        {
+                            if (string.IsNullOrWhiteSpace(idVal)) idVal = root.Name.Substring(0, lp).Trim();
+                            nameVal = root.Name.Substring(lp + 1, rp - lp - 1).Trim();
+                        }
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(idVal) && !string.IsNullOrWhiteSpace(nameVal))
+                        RegisterIdAlias(idVal, nameVal, overwrite: false);
+                }
+                catch { }
+            }
+        }
+
+        private static bool TryExtractConstantAliasLabel(string memberName, out string label)
+        {
+            label = null;
+            if (string.IsNullOrEmpty(memberName)) return false;
+            // Skip localized display-name suffixes like PARAM_ID_AFFECTION_ZH
+            if (memberName.EndsWith("_ZH", StringComparison.Ordinal) ||
+                memberName.EndsWith("_JP", StringComparison.Ordinal) ||
+                memberName.EndsWith("_JA", StringComparison.Ordinal) ||
+                memberName.EndsWith("_EN", StringComparison.Ordinal) ||
+                memberName.EndsWith("_CN", StringComparison.Ordinal) ||
+                memberName.EndsWith("_TW", StringComparison.Ordinal) ||
+                memberName.EndsWith("_ALL_ZH", StringComparison.Ordinal))
+                return false;
+
+            string[] prefixes = { "PARAM_ID_", "STAT_ID_", "ATTR_ID_", "CURRENCY_ID_", "RESOURCE_ID_" };
+            for (int i = 0; i < prefixes.Length; i++)
+            {
+                if (memberName.StartsWith(prefixes[i], StringComparison.OrdinalIgnoreCase) &&
+                    memberName.Length > prefixes[i].Length)
+                {
+                    label = memberName.Substring(prefixes[i].Length);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void RegisterIdAlias(string id, string label, bool overwrite)
+        {
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(label)) return;
+            id = id.Trim();
+            label = label.Replace("[", "").Replace("]", "").Replace(".", "_").Trim();
+            if (id.Length > 40 || label.Length == 0 || label.Length > 36) return;
+            if (id.IndexOf(' ') >= 0 || id.Equals(label, StringComparison.OrdinalIgnoreCase)) return;
+            if (overwrite || !_idAliases.ContainsKey(id))
+                _idAliases[id] = label;
+        }
+
+        private static object TryReadSimpleMember(object obj, string memberName)
+        {
+            if (obj == null) return null;
+            var t = obj.GetType();
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            var p = t.GetProperty(memberName, flags);
+            if (p != null && p.CanRead && p.GetIndexParameters().Length == 0)
+            {
+                try { return p.GetValue(obj, null); } catch { }
+            }
+            var f = t.GetField(memberName, flags);
+            if (f != null)
+            {
+                try { return f.GetValue(obj); } catch { }
+            }
+            return null;
+        }
+
+        private static string TryReadStringMember(object obj, string memberName)
+        {
+            return TryReadSimpleMember(obj, memberName) as string;
+        }
+
+        private string FormatKeyWithAlias(string key)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return key ?? string.Empty;
+            var clean = key.Replace("[", "").Replace("]", "").Replace(".", "_").Trim();
+            if (_idAliases.TryGetValue(clean, out var alias) && !clean.Equals(alias, StringComparison.OrdinalIgnoreCase))
+                return $"{clean}({alias})";
+            return clean;
+        }
+
+        private string FormatIndexedLabel(int index, object item)
         {
             if (item == null) return $"[{index}]";
             var t = item.GetType();
@@ -1829,7 +2213,7 @@ namespace UniTrans.Core.Inspector
 
                     if (raw is string s && !string.IsNullOrWhiteSpace(s) && s.Length <= 36)
                     {
-                        var clean = s.Replace("[", "").Replace("]", "").Replace(".", "_").Trim();
+                        var clean = FormatKeyWithAlias(s);
                         if (clean.Length > 0)
                             return $"[{index}:{clean}]";
                     }

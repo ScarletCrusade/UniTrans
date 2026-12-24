@@ -7,7 +7,11 @@ import {
   TranslationEntry,
   UnityGameProfile,
 } from '../../shared/types';
-import { ensureUnmaskedRichText, hasResidualRichTextTokens } from './richTextMasker';
+import {
+  ensureUnmaskedRichText,
+  hasResidualRichTextTokens,
+  isCorruptedCachedTranslation,
+} from './richTextMasker';
 
 export const DEFAULT_R18_VN_VI_PROMPT = `Bạn là dịch giả chuyên dịch game Visual Novel / RPG 18+ Nhật Bản sang tiếng Việt tự nhiên, truyền cảm và chính xác ngữ cảnh.
 Quy tắc bắt buộc:
@@ -151,11 +155,16 @@ export class ProfileStore {
     if (!fs.existsSync(file)) return {};
     try {
       const map = JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, TranslationEntry>;
-      // Auto-heal any legacy entries that had residual [[T0]]/[[T1]] markers
+      // Auto-heal residual [[T0]]/[[T1]] markers and prune legacy corrupted sprite/% entries
       let healed = false;
       for (const [orig, entry] of Object.entries(map)) {
-        if (entry?.translated && hasResidualRichTextTokens(entry.translated)) {
+        if (!entry?.translated) continue;
+        if (hasResidualRichTextTokens(entry.translated)) {
           entry.translated = ensureUnmaskedRichText(orig, entry.translated);
+          healed = true;
+        }
+        if (!entry.manual && isCorruptedCachedTranslation(orig, entry.translated)) {
+          delete map[orig];
           healed = true;
         }
       }

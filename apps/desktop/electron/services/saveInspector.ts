@@ -163,7 +163,27 @@ export class SaveInspectorService {
 
       // Check UTF-8 text readability
       const preview = buf.toString('utf-8', 0, n).replace(/^\uFEFF/, '').trim();
-      if (preview.startsWith('{') || preview.startsWith('[')) return 'json';
+      if (preview.startsWith('{') || preview.startsWith('[')) {
+        // Detect 2-line Unity saves: Line 1 = Header JSON, Line 2 = Base64-encoded GZip JSON ("H4sI...")
+        try {
+          const fullText = fs.readFileSync(filePath, 'utf-8').replace(/^\uFEFF/, '');
+          const nlIdx = fullText.indexOf('\n');
+          if (nlIdx > 0) {
+            const line1 = fullText.slice(0, nlIdx).trim();
+            const line2 = fullText.slice(nlIdx + 1).trim();
+            if (line1.startsWith('{') && line2.startsWith('H4sI') && line2.length >= 16) {
+              JSON.parse(line1);
+              const inflated = zlib.gunzipSync(Buffer.from(line2, 'base64')).toString('utf-8').trim();
+              if (inflated.startsWith('{') || inflated.startsWith('[')) {
+                return 'header-gzip-json';
+              }
+            }
+          }
+        } catch {
+          // fall through to regular JSON
+        }
+        return 'json';
+      }
       if (preview.startsWith('<?xml') || preview.startsWith('<')) return 'xml';
 
       // Detect binary null bytes
@@ -180,6 +200,16 @@ export class SaveInspectorService {
   public readSaveFile(filePath: string): { format: SaveFileInfo['format']; content: string } {
     const format = this.detectSaveFormat(filePath);
     const raw = fs.readFileSync(filePath);
+    if (format === 'header-gzip-json') {
+      const fullText = raw.toString('utf-8').replace(/^\uFEFF/, '');
+      const nlIdx = fullText.indexOf('\n');
+      const line1 = fullText.slice(0, nlIdx).trim();
+      const line2 = fullText.slice(nlIdx + 1).trim();
+      const header = JSON.parse(line1);
+      const dataText = zlib.gunzipSync(Buffer.from(line2, 'base64')).toString('utf-8');
+      const data = JSON.parse(dataText);
+      return { format, content: JSON.stringify({ header, data }, null, 2) };
+    }
     if (format === 'gzip-json') {
       const text = zlib.gunzipSync(raw).toString('utf-8');
       try {
@@ -214,7 +244,15 @@ export class SaveInspectorService {
   ): SaveBackupInfo {
     const backup = this.createBackup(gameId, filePath);
 
-    if (format === 'json') {
+    if (format === 'header-gzip-json') {
+      const parsed = JSON.parse(content);
+      if (!parsed || typeof parsed !== 'object' || !('header' in parsed) || !('data' in parsed)) {
+        throw new Error('Header+GZip save requires top-level "header" and "data" objects.');
+      }
+      const headerLine = JSON.stringify(parsed.header);
+      const gzB64 = zlib.gzipSync(Buffer.from(JSON.stringify(parsed.data), 'utf-8')).toString('base64');
+      fs.writeFileSync(filePath, `${headerLine}\n${gzB64}`, 'utf-8');
+    } else if (format === 'json') {
       // Validate JSON syntax before overwriting!
       JSON.parse(content);
       fs.writeFileSync(filePath, content, 'utf-8');

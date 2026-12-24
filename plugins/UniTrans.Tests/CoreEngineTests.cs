@@ -206,6 +206,46 @@ namespace UniTrans.Tests
         public List<FakeIl2CppKeyedInt> m_params { get => (List<FakeIl2CppKeyedInt>)NativeHeap.GetOrCreateValue(this)[1]; set => NativeHeap.GetOrCreateValue(this)[1] = value; }
     }
 
+    // Simulates static GamePreferenceObject + IdolParameterObject + CharacterEventObject catalog noise
+    public sealed class FakeGamePreferenceObject
+    {
+        public static string PARAM_ID_MONEY = "para_101";
+        public static string PARAM_ID_AFFECTION = "para_109";
+        public static string PARAM_ID_LIBIDO = "para_110";
+        public static string PARAM_ID_AFFECTION_ZH = "好感度";
+    }
+
+    public sealed class FakeCharacterEventObject
+    {
+        public string m_note = "Static event description";
+        public string m_type = "Story";
+        public int m_priority = 10;
+        public bool m_savePlayerPrefOnCompleted = true;
+    }
+
+    public sealed class FakeIdolParameterData
+    {
+        public string id;
+        public string name;
+    }
+
+    public sealed class FakeIdolParameterObject
+    {
+        public FakeIdolParameterData m_data;
+    }
+
+    public sealed class FakeIdolLivePlayerData
+    {
+        public int m_actionPointAmount = 7;
+        public List<FakeIl2CppKeyedInt> m_parameters = new List<FakeIl2CppKeyedInt>
+        {
+            new FakeIl2CppKeyedInt("para_101", 500),
+            new FakeIl2CppKeyedInt("para_106", 30),
+            new FakeIl2CppKeyedInt("para_109", 15),
+            new FakeIl2CppKeyedInt("para_110", 5)
+        };
+    }
+
     public sealed class FakeSaveMgr : GenericSingleton<FakeSaveMgr>
     {
         public FakeIslandRootData data { get; private set; } = new FakeIslandRootData();
@@ -566,6 +606,99 @@ namespace UniTrans.Tests
             var aff = affItems[0] as Dictionary<string, object>;
             Assert.Contains("[1:Affection].m_value", aff["path"].ToString());
             Assert.Equal("40", aff["value"].ToString());
+        }
+
+        [Fact]
+        public void RichTextProcessor_PreservesSpaceAttributedSpriteTags_AndSkipsPureSpriteLabels()
+        {
+            // Pure sprite / numeric strings must NOT be sent for translation!
+            Assert.False(RichTextProcessor.ShouldTranslate("<sprite name=rank_d>", "auto", true, "vi"));
+            Assert.False(RichTextProcessor.ShouldTranslate("<sprite name=\"gold\">100", "auto", true, "vi"));
+            Assert.False(RichTextProcessor.ShouldTranslate("<voffset=-5px><sprite name=\"gold\"></voffset><size=24>240000</size>", "auto", true, "vi"));
+            Assert.False(RichTextProcessor.ShouldTranslate("499<sprite name=rArrow><color=yellow>599</color> <sprite name=rise>", "auto", true, "vi"));
+
+            // Mixed text + <sprite name=...> MUST mask the sprite tag and restore it intact!
+            string mixed = "<voffset=-6><size=120%><sprite name=\"gold\"></size></voffset> Current Funds: 500";
+            Assert.True(RichTextProcessor.ShouldTranslate(mixed, "auto", true, "vi"));
+            var mask = RichTextProcessor.Mask(mixed);
+            Assert.Contains("<sprite name=\"gold\">", mask.InlineTokens);
+            Assert.DoesNotContain("sprite", mask.MaskedCore);
+            var restored = RichTextProcessor.Unmask(mask, "[[T0]][[T1]][[T2]][[T3]][[T4]] Số tiền hiện tại: 500");
+            Assert.Contains("<sprite name=\"gold\">", restored);
+            Assert.DoesNotContain("tên sprite", restored);
+        }
+
+        [Fact]
+        public void ManagedInspector_ResolvesOpaqueStatIdAliases_AndFiltersStaticScriptableObjectCatalogNoise()
+        {
+            var bridge = new FakeRuntimeBridge();
+            bridge.Roots.Add(new RootObjectDescriptor
+            {
+                Name = "GamePreferenceObject",
+                RootKind = "Static",
+                SceneName = "Global",
+                StaticType = typeof(FakeGamePreferenceObject)
+            });
+            bridge.Roots.Add(new RootObjectDescriptor
+            {
+                Name = "para_106(Gaming).IdolParameterObject",
+                RootKind = "ScriptableObjectCatalog",
+                SceneName = "Assets",
+                Instance = new FakeIdolParameterObject { m_data = new FakeIdolParameterData { id = "para_106", name = "Gaming" } }
+            });
+            bridge.Roots.Add(new RootObjectDescriptor
+            {
+                Name = "ev_01.CharacterEventObject",
+                RootKind = "ScriptableObjectCatalog",
+                SceneName = "Assets",
+                Instance = new FakeCharacterEventObject()
+            });
+            var livePlayer = new FakeIdolLivePlayerData();
+            bridge.Roots.Add(new RootObjectDescriptor
+            {
+                Name = "PlayerData.PlayerDataObject",
+                RootKind = "ScriptableObject",
+                SceneName = "Assets",
+                Instance = livePlayer
+            });
+
+            var engine = new ManagedInspectorEngine(bridge);
+
+            // 1. Money preset must surface para_101(MONEY) = 500 and NEVER return PARAM_ID_MONEY string constant!
+            var moneyRes = engine.SearchByNameDetailed("", "money", includeUi: false, hideConfigs: true);
+            var moneyItems = moneyRes["items"] as List<object>;
+            Assert.NotNull(moneyItems);
+            Assert.Single(moneyItems);
+            var moneyHit = moneyItems[0] as Dictionary<string, object>;
+            Assert.Contains("para_101(MONEY)", moneyHit["path"].ToString());
+            Assert.Equal("500", moneyHit["value"].ToString());
+
+            // Verify editing through aliased path writes straight to real live object!
+            var (ok, err, _) = engine.WriteValue(moneyHit["id"].ToString(), "99999", useSetter: true);
+            Assert.True(ok, err);
+            Assert.Equal(99999, livePlayer.m_parameters[0].m_value);
+
+            // 2. Affection preset surfaces para_109(AFFECTION) and para_110(LIBIDO), zero string constants!
+            var affRes = engine.SearchByNameDetailed("", "affection_lust", includeUi: false, hideConfigs: true);
+            var affItems = affRes["items"] as List<object>;
+            Assert.NotNull(affItems);
+            Assert.Equal(2, affItems.Count);
+            Assert.Contains(affItems, it => ((Dictionary<string, object>)it)["path"].ToString().Contains("para_109(AFFECTION)"));
+            Assert.Contains(affItems, it => ((Dictionary<string, object>)it)["path"].ToString().Contains("para_110(LIBIDO)"));
+
+            // 3. Stats preset surfaces m_actionPointAmount + aliased para_106(Gaming), zero CharacterEventObject noise!
+            var statsRes = engine.SearchByNameDetailed("", "stats", includeUi: false, hideConfigs: true);
+            var statsItems = statsRes["items"] as List<object>;
+            Assert.NotNull(statsItems);
+            Assert.Contains(statsItems, it => ((Dictionary<string, object>)it)["path"].ToString().Contains("m_actionPointAmount"));
+            Assert.Contains(statsItems, it => ((Dictionary<string, object>)it)["path"].ToString().Contains("para_106(Gaming)"));
+            Assert.DoesNotContain(statsItems, it => ((Dictionary<string, object>)it)["path"].ToString().Contains("CharacterEventObject"));
+
+            // 4. Flags preset must NOT be flooded by static CharacterEventObject catalog metadata!
+            var flagRes = engine.SearchByNameDetailed("", "flags_unlock", includeUi: false, hideConfigs: true);
+            var flagItems = flagRes["items"] as List<object>;
+            Assert.NotNull(flagItems);
+            Assert.DoesNotContain(flagItems, it => ((Dictionary<string, object>)it)["path"].ToString().Contains("CharacterEventObject"));
         }
     }
 }

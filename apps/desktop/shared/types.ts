@@ -143,7 +143,7 @@ export interface SaveFileInfo {
   relativePath: string;
   size: number;
   modifiedAt: string;
-  format: 'json' | 'gzip-json' | 'xml' | 'text' | 'binary';
+  format: 'json' | 'gzip-json' | 'header-gzip-json' | 'xml' | 'text' | 'binary';
   editable: boolean;
 }
 

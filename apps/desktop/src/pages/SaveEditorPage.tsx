@@ -87,7 +87,15 @@ function flattenSaveJson(root: any): FlatSaveField[] {
     if (Array.isArray(node)) {
       const limit = Math.min(node.length, 40);
       for (let i = 0; i < limit; i++) {
-        walk(node[i], [...segs, i], `${label}[${i}]`, depth + 1);
+        const elem = node[i];
+        let tag = `[${i}]`;
+        if (elem && typeof elem === 'object' && !Array.isArray(elem)) {
+          const hint = elem.m_key ?? elem.key ?? elem.m_name ?? elem.name ?? elem.m_id ?? elem.id;
+          if (typeof hint === 'string' && hint.trim().length > 0 && hint.length <= 32) {
+            tag = `[${i}:${hint.trim()}]`;
+          }
+        }
+        walk(elem, [...segs, i], `${label}${tag}`, depth + 1);
       }
       return;
     }
@@ -154,8 +162,11 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
     loadData();
   }, [game?.id]);
 
+  const isJsonLikeFormat = (fmt: SaveFileInfo['format']) =>
+    fmt === 'json' || fmt === 'gzip-json' || fmt === 'header-gzip-json';
+
   const parsedJson = useMemo(() => {
-    if (fileFormat !== 'json' && fileFormat !== 'gzip-json') return null;
+    if (!isJsonLikeFormat(fileFormat)) return null;
     try {
       return JSON.parse(fileContent);
     } catch {
@@ -190,7 +201,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
       setFileFormat(res.format);
       setFileContent(res.content);
       setFieldSearch('');
-      setEditorMode(res.format === 'json' || res.format === 'gzip-json' ? 'visual' : 'raw');
+      setEditorMode(isJsonLikeFormat(res.format) ? 'visual' : 'raw');
     } catch (err: any) {
       onNotify(err?.message || 'Could not read save file.', 'error');
     }
@@ -267,7 +278,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
   }
 
   const saveFolder = liveStatus?.persistentDataPath || game.persistentDataPath;
-  const canUseVisual = (fileFormat === 'json' || fileFormat === 'gzip-json') && parsedJson !== null;
+  const canUseVisual = isJsonLikeFormat(fileFormat) && parsedJson !== null;
 
   return (
     <div className="space-y-4">
