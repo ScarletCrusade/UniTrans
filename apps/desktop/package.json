@@ -24,8 +24,12 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*",
+      "node_modules/adm-zip/**/*"
     ],
+    "asar": true,
+    "asarUnpack": [],
     "extraResources": [
       {
         "from": "build/icon.png",
