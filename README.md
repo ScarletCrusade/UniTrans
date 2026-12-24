@@ -18,7 +18,7 @@
 - **9 Translation Engines:**
   - **Free (No API Key):** Google Translate, Bing/Edge Translate
   - **Cloud AI:** Gemini, OpenAI / OpenRouter / DeepSeek, Claude
-  - **Local Offline AI (Uncensored):** Ollama, LM Studio, SakuraLLM
+  - **Local Offline AI (Unfiltered):** Ollama, LM Studio, SakuraLLM
   - **DeepL API** + Glossary manager + **MTool `ManualTransFile.json`** & XUnity import/export
 - **Smart Stat & Save Editor:**
   - Instant search by variable name or 1-click presets (*Money*, *Stats*, *Affection/Lust*, *Flags/CG*, *Items*)
