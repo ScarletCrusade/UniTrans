@@ -123,7 +123,7 @@ namespace UniTrans.IL2CPP
             TextHooks.Tick();
             DispatchBatch();
 
-            if (now - _lastSweepMs >= 900)
+            if (now - _lastSweepMs >= 350)
             {
                 _lastSweepMs = now;
                 TextHooks.SweepActiveSceneTexts();
@@ -161,7 +161,7 @@ namespace UniTrans.IL2CPP
         private void DispatchBatch()
         {
             if (!Ipc.IsConnected || !RuntimeConfig.TranslationEnabled) return;
-            var batch = Cache.PopBatchIfReady(Environment.TickCount64, 16, 120);
+            var batch = Cache.PopBatchIfReady(Environment.TickCount64, 32, 40);
             if (batch == null || batch.Count == 0) return;
 
             var items = new List<object>(batch.Count);

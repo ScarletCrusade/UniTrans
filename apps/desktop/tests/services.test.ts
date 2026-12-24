@@ -9,10 +9,12 @@ import {
   applyPreGlossary,
   exportMToolManualTransJson,
   importExternalTranslations,
+  parseGoogleMultiBatchResponse,
   parseLlmBatchResponse,
   restorePostGlossary,
   TranslationHub,
 } from '../electron/services/translationHub';
+import { DICTIONARIES } from '../src/i18n/translations';
 import {
   computeUnityPlayerPrefsHash,
   SaveInspectorService,
@@ -112,6 +114,35 @@ describe('Translation Hub Helpers (Glossary, LLM JSON Parser, MTool Import/Expor
       { key: 'a', translated: 'Lưu game' },
       { key: 'b', translated: 'Tải game' },
     ]);
+  });
+
+  it('parses Google Translate native multi-batch POST responses (explicit lang & auto-detect)', () => {
+    expect(parseGoogleMultiBatchResponse(['Lưu game', 'Tải game', 'Cài đặt'], 3)).toEqual([
+      'Lưu game',
+      'Tải game',
+      'Cài đặt',
+    ]);
+    expect(
+      parseGoogleMultiBatchResponse(
+        [
+          ['Chào buổi sáng', 'ja'],
+          ['Cài đặt', 'ja'],
+        ],
+        2
+      )
+    ).toEqual(['Chào buổi sáng', 'Cài đặt']);
+    expect(parseGoogleMultiBatchResponse(['Xin chào', 'ja'], 1)).toEqual(['Xin chào']);
+    expect(parseGoogleMultiBatchResponse(['only one'], 3)).toBeNull();
+  });
+
+  it('has complete 4-language UI dictionaries (en, vi, zh, ja)', () => {
+    const baseKeys = Object.keys(DICTIONARIES.en).sort();
+    for (const lang of ['vi', 'zh', 'ja'] as const) {
+      expect(Object.keys(DICTIONARIES[lang]).sort()).toEqual(baseKeys);
+      for (const k of baseKeys) {
+        expect((DICTIONARIES[lang] as Record<string, string>)[k].trim().length).toBeGreaterThan(0);
+      }
+    }
   });
 
   it('exports and imports MTool ManualTransFile.json and XUnity .txt', () => {

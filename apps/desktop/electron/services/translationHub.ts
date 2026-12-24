@@ -101,7 +101,7 @@ export class TranslationHub {
   }
 
   // =========================================================================
-  // 1. GOOGLE TRANSLATE FREE (No API Key)
+  // 1. GOOGLE TRANSLATE FREE (No API Key — True Multi-Batch POST + Fast Fallback)
   // =========================================================================
   private async translateWithGoogleFree(
     items: BatchItemInput[],
@@ -110,16 +110,84 @@ export class TranslationHub {
   ): Promise<BatchItemOutput[]> {
     const sl = settings.sourceLang || 'ja';
     const tl = settings.targetLang || 'vi';
-    const results: BatchItemOutput[] = [];
 
-    // Process in safe concurrency chunks of 4 to avoid throttling
-    const concurrency = 4;
-    for (let i = 0; i < items.length; i += concurrency) {
-      const slice = items.slice(i, i + concurrency);
-      const translatedSlice = await Promise.all(
-        slice.map(async (item) => {
-          const { text: prepped, replacements } = applyPreGlossary(item.masked, glossary);
-          const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(prepped)}`;
+    const prepped = items.map((item) => ({
+      item,
+      ...applyPreGlossary(item.masked, glossary),
+    }));
+
+    // Split into HTTP-safe multi-q batches (max 25 lines and <= 4200 encoded bytes per POST)
+    const groups: Array<typeof prepped> = [];
+    let currentGroup: typeof prepped = [];
+    let currentLen = 0;
+
+    for (const entry of prepped) {
+      const encodedLen = encodeURIComponent(entry.text).length + 3;
+      if (currentGroup.length >= 25 || (currentGroup.length > 0 && currentLen + encodedLen > 4200)) {
+        groups.push(currentGroup);
+        currentGroup = [];
+        currentLen = 0;
+      }
+      currentGroup.push(entry);
+      currentLen += encodedLen;
+    }
+    if (currentGroup.length > 0) groups.push(currentGroup);
+
+    const results: BatchItemOutput[] = [];
+    // Run up to 3 multi-batch POST requests in parallel (~75 lines in ~250ms!)
+    const groupConcurrency = 3;
+    for (let i = 0; i < groups.length; i += groupConcurrency) {
+      const slice = groups.slice(i, i + groupConcurrency);
+      const batchOutputs = await Promise.all(
+        slice.map((group) => this.translateGoogleMultiBatchGroup(group, sl, tl))
+      );
+      for (const out of batchOutputs) results.push(...out);
+    }
+
+    return results;
+  }
+
+  private async translateGoogleMultiBatchGroup(
+    group: Array<{ item: BatchItemInput; text: string; replacements: Array<{ token: string; target: string }> }>,
+    sl: string,
+    tl: string
+  ): Promise<BatchItemOutput[]> {
+    // Attempt 1: Native multi-q POST endpoint (1 HTTP request for the entire group!)
+    try {
+      const body = group.map((g) => `q=${encodeURIComponent(g.text)}`).join('&');
+      const url = `https://translate.googleapis.com/translate_a/t?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}`;
+      const resp = await fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body,
+        },
+        15000
+      );
+
+      if (resp.ok) {
+        const data: unknown = await resp.json();
+        const parsed = parseGoogleMultiBatchResponse(data, group.length);
+        if (parsed) {
+          return group.map((g, idx) => ({
+            key: g.item.key,
+            translated: restorePostGlossary(parsed[idx] || g.item.masked, g.replacements),
+          }));
+        }
+      }
+    } catch {
+      // Fall back transparently to high-concurrency single GET requests
+    }
+
+    // Fallback: parallel translate_a/single (concurrency 10)
+    const fallbackOut: BatchItemOutput[] = [];
+    const concurrency = 10;
+    for (let i = 0; i < group.length; i += concurrency) {
+      const sub = group.slice(i, i + concurrency);
+      const subRes = await Promise.all(
+        sub.map(async (g) => {
+          const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(g.text)}`;
           const resp = await fetchWithTimeout(url, { method: 'GET' }, 15000);
           if (!resp.ok) throw new Error(`Google Free HTTP ${resp.status}`);
           const data: any = await resp.json();
@@ -127,14 +195,14 @@ export class TranslationHub {
             ? data[0].map((seg: any) => (Array.isArray(seg) ? seg[0] || '' : '')).join('')
             : '';
           return {
-            key: item.key,
-            translated: restorePostGlossary(joined || item.masked, replacements),
+            key: g.item.key,
+            translated: restorePostGlossary(joined || g.item.masked, g.replacements),
           };
         })
       );
-      results.push(...translatedSlice);
+      fallbackOut.push(...subRes);
     }
-    return results;
+    return fallbackOut;
   }
 
   // =========================================================================
@@ -583,6 +651,37 @@ export function restorePostGlossary(
     const num = r.token.replace(/\D/g, '');
     const rx = new RegExp(`\\[\\[\\s*G\\s*${num}\\s*\\]\\]`, 'gi');
     out = out.replace(rx, r.target);
+  }
+  return out;
+}
+
+export function parseGoogleMultiBatchResponse(data: unknown, expectedCount: number): string[] | null {
+  if (expectedCount <= 0) return [];
+  if (typeof data === 'string' && expectedCount === 1) return [data];
+  if (!Array.isArray(data)) return null;
+
+  // Case: single q with sl=auto -> ["translated", "ja"]
+  if (
+    expectedCount === 1 &&
+    data.length === 2 &&
+    typeof data[0] === 'string' &&
+    typeof data[1] === 'string' &&
+    data[1].length <= 8
+  ) {
+    return [data[0]];
+  }
+
+  if (data.length !== expectedCount) return null;
+
+  const out: string[] = [];
+  for (const item of data) {
+    if (typeof item === 'string') {
+      out.push(item);
+    } else if (Array.isArray(item) && typeof item[0] === 'string') {
+      out.push(item[0]);
+    } else {
+      return null;
+    }
   }
   return out;
 }

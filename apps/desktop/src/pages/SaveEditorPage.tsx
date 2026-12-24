@@ -17,6 +17,7 @@ import {
   SaveFileInfo,
   UnityGameProfile,
 } from '../../shared/types';
+import { useI18n } from '../i18n/translations';
 
 interface Props {
   game?: UnityGameProfile;
@@ -25,6 +26,7 @@ interface Props {
 }
 
 export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) => {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<'files' | 'playerprefs' | 'backups'>('files');
   const [saveFiles, setSaveFiles] = useState<SaveFileInfo[]>([]);
   const [selectedFile, setSelectedFile] = useState<SaveFileInfo | null>(null);
@@ -65,7 +67,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
       setFileFormat(res.format);
       setFileContent(res.content);
     } catch (err: any) {
-      onNotify(err?.message || 'Không thể đọc file save.', 'error');
+      onNotify(err?.message || 'Could not read save file.', 'error');
     }
   };
 
@@ -73,10 +75,10 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
     if (!game || !selectedFile) return;
     try {
       await window.unitrans.writeSaveFile(game.id, selectedFile.path, fileContent, fileFormat);
-      onNotify(`Đã sao lưu tự động & lưu file ${selectedFile.relativePath}!`, 'success');
+      onNotify(`Auto-backed up & saved ${selectedFile.relativePath}!`, 'success');
       loadData();
     } catch (err: any) {
-      onNotify(err?.message || 'Lỗi lưu file (kiểm tra cú pháp JSON).', 'error');
+      onNotify(err?.message || 'Save failed (verify JSON syntax).', 'error');
     }
   };
 
@@ -84,10 +86,10 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
     if (!game) return;
     const ok = await window.unitrans.restoreSaveBackup(game.id, backupId);
     if (ok) {
-      onNotify('Đã khôi phục file save từ bản sao lưu!', 'success');
+      onNotify('Restored save file from backup!', 'success');
       if (selectedFile) openSaveFile(selectedFile);
     } else {
-      onNotify('Không tìm thấy bản sao lưu.', 'error');
+      onNotify('Backup not found.', 'error');
     }
   };
 
@@ -97,13 +99,10 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
     const vt = entry.valueType === 'binary' ? 'string' : entry.valueType;
     try {
       const res = await window.unitrans.setPlayerPref(game.id, entry.key, vt, val);
-      onNotify(
-        `Đã lưu PlayerPrefs "${entry.key}" = ${val} (${res.mode === 'live' ? 'trực tiếp trong Unity' : 'Windows Registry'}).`,
-        'success'
-      );
+      onNotify(`Saved PlayerPrefs "${entry.key}" = ${val} (${res.mode}).`, 'success');
       loadData();
     } catch (err: any) {
-      onNotify(err?.message || 'Lưu PlayerPrefs thất bại.', 'error');
+      onNotify(err?.message || 'Failed to save PlayerPrefs.', 'error');
     }
   };
 
@@ -113,17 +112,17 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
       await window.unitrans.setPlayerPref(game.id, newPrefKey.trim(), newPrefType, newPrefVal);
       setNewPrefKey('');
       setNewPrefVal('');
-      onNotify('Đã thêm/cập nhật khóa PlayerPrefs!', 'success');
+      onNotify('Updated PlayerPrefs entry!', 'success');
       loadData();
     } catch (err: any) {
-      onNotify(err?.message || 'Không thể ghi PlayerPrefs.', 'error');
+      onNotify(err?.message || 'Failed to write PlayerPrefs.', 'error');
     }
   };
 
   if (!game) {
     return (
       <div className="glass-card rounded-xl p-10 text-center text-slate-400">
-        Hãy chọn một game Unity ở tab <b>Thư viện Game</b> trước.
+        {t('selectGameFirst')}
       </div>
     );
   }
@@ -141,7 +140,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
             }`}
           >
             <FileCode2 className="h-4 w-4" />
-            File Save ({saveFiles.length})
+            {t('saveFilesTab')} ({saveFiles.length})
           </button>
           <button
             onClick={() => setSubTab('playerprefs')}
@@ -150,7 +149,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
             }`}
           >
             <Database className="h-4 w-4" />
-            PlayerPrefs ({prefs.length})
+            {t('playerPrefsTab')} ({prefs.length})
           </button>
           <button
             onClick={() => setSubTab('backups')}
@@ -159,7 +158,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
             }`}
           >
             <History className="h-4 w-4" />
-            Sao lưu tự động ({backups.length})
+            {t('backupsTab')} ({backups.length})
           </button>
         </div>
 
@@ -167,12 +166,12 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
           {saveFolder && (
             <button onClick={() => window.unitrans.openFolder(saveFolder)} className="btn-secondary text-xs">
               <FolderOpen className="h-3.5 w-3.5" />
-              Mở thư mục Save
+              {t('openSaveDirBtn')}
             </button>
           )}
           <button onClick={loadData} className="btn-secondary text-xs">
             <RefreshCw className="h-3.5 w-3.5" />
-            Quét lại
+            {t('rescanBtn')}
           </button>
         </div>
       </div>
@@ -181,9 +180,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <div className="glass-card rounded-xl lg:col-span-4 max-h-[calc(100vh-270px)] overflow-y-auto divide-y divide-slate-800">
             {saveFiles.length === 0 ? (
-              <div className="p-6 text-xs text-slate-400">
-                Chưa tìm thấy file save tại <code className="text-slate-200">{saveFolder || game.gameDir}</code>. Hãy chạy game và lưu thử 1 slot rồi bấm "Quét lại".
-              </div>
+              <div className="p-6 text-xs text-slate-400">{t('noSaveFilesFound')}</div>
             ) : (
               saveFiles.map((f) => (
                 <div
@@ -214,7 +211,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
                   <div className="min-w-0">
                     <p className="truncate font-mono text-xs font-bold text-white">{selectedFile.path}</p>
                     <p className="text-[11px] text-slate-400">
-                      Định dạng: <b>{fileFormat}</b> — Hệ thống tự động tạo bản sao lưu trước khi ghi đè.
+                      {t('formatLabel')}: <b>{fileFormat}</b> — {t('autoBackupHint')}
                     </p>
                   </div>
                   <button
@@ -223,7 +220,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
                     className="btn-primary text-xs"
                   >
                     <Save className="h-4 w-4" />
-                    Sao lưu & Lưu file Save
+                    {t('saveWithBackupBtn')}
                   </button>
                 </div>
 
@@ -237,7 +234,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
               </>
             ) : (
               <div className="flex-1 min-h-[360px] flex items-center justify-center text-sm text-slate-400">
-                Chọn 1 file save bên trái (hỗ trợ JSON, Easy Save 3, GZip-JSON, XML, Text) để xem và chỉnh sửa trực tiếp.
+                {t('selectSaveFileHint')}
               </div>
             )}
           </div>
@@ -250,7 +247,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
             <input
               value={newPrefKey}
               onChange={(e) => setNewPrefKey(e.target.value)}
-              placeholder="Tên khóa PlayerPrefs (VD: UnlockAllCG, Money)"
+              placeholder={t('prefKeyPlaceholder')}
               className="input-dark md:col-span-5 font-mono text-xs"
             />
             <select
@@ -265,19 +262,19 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
             <input
               value={newPrefVal}
               onChange={(e) => setNewPrefVal(e.target.value)}
-              placeholder="Giá trị"
+              placeholder={t('prefValPlaceholder')}
               className="input-dark md:col-span-3 font-mono text-xs"
             />
             <button onClick={handleAddPref} className="btn-primary md:col-span-2 text-xs">
               <Plus className="h-4 w-4" />
-              Ghi PlayerPref
+              {t('writePrefBtn')}
             </button>
           </div>
 
           <div className="glass-card rounded-xl divide-y divide-slate-800 max-h-[calc(100vh-340px)] overflow-y-auto">
             {prefs.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-400">
-                Không tìm thấy khóa PlayerPrefs tại <code className="text-slate-200">HKCU\Software\{game.companyName || '?'}\{game.productName || '?'}</code>.
+                {t('noPrefsFound')} <code className="text-slate-200">HKCU\Software\{game.companyName || '?'}\{game.productName || '?'}</code>.
               </div>
             ) : (
               prefs.map((p) => (
@@ -308,21 +305,19 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
       {subTab === 'backups' && (
         <div className="glass-card rounded-xl divide-y divide-slate-800">
           {backups.length === 0 ? (
-            <div className="p-8 text-center text-sm text-slate-400">
-              Chưa có bản sao lưu nào. Mọi lần sửa file save đều tự động lưu backup an toàn tại đây.
-            </div>
+            <div className="p-8 text-center text-sm text-slate-400">{t('noBackupsYet')}</div>
           ) : (
             backups.map((b) => (
               <div key={b.id} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
                 <div className="min-w-0">
                   <p className="font-mono text-xs font-semibold text-slate-200 truncate">{b.originalPath}</p>
                   <p className="text-xs text-slate-400">
-                    Sao lưu lúc: {new Date(b.createdAt).toLocaleString()} • {(b.size / 1024).toFixed(1)} KB
+                    {t('backupAtLabel')}: {new Date(b.createdAt).toLocaleString()} • {(b.size / 1024).toFixed(1)} KB
                   </p>
                 </div>
                 <button onClick={() => handleRestore(b.id)} className="btn-secondary text-xs">
                   <RotateCcw className="h-3.5 w-3.5 text-emerald-400" />
-                  Khôi phục bản này
+                  {t('restoreBackupBtn')}
                 </button>
               </div>
             ))

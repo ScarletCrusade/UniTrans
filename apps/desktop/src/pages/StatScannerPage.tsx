@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { ConnectedGameStatus, ManagedStatItem, StatMethodInfo } from '../../shared/types';
+import { I18nKey, useI18n } from '../i18n/translations';
 
 interface Props {
   gameId: string;
@@ -26,22 +27,22 @@ interface Props {
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
-const PRESETS = [
-  { id: 'money', label: 'Tiền / Gold / Yen', icon: Coins, color: 'text-amber-400' },
-  { id: 'affection_lust', label: 'Hảo cảm / Lust / R18', icon: Heart, color: 'text-rose-400' },
-  { id: 'stats', label: 'HP / MP / Point / EXP', icon: Swords, color: 'text-sky-400' },
-  { id: 'flags_unlock', label: 'Flag / Mở khóa CG', icon: Unlock, color: 'text-violet-400' },
-  { id: 'inventory', label: 'Vật phẩm / Số lượng', icon: Package, color: 'text-emerald-400' },
+const PRESETS: Array<{ id: string; labelKey: I18nKey; icon: React.ComponentType<any>; color: string }> = [
+  { id: 'money', labelKey: 'presetMoney', icon: Coins, color: 'text-amber-400' },
+  { id: 'affection_lust', labelKey: 'presetAffection', icon: Heart, color: 'text-rose-400' },
+  { id: 'stats', labelKey: 'presetStats', icon: Swords, color: 'text-sky-400' },
+  { id: 'flags_unlock', labelKey: 'presetFlags', icon: Unlock, color: 'text-violet-400' },
+  { id: 'inventory', labelKey: 'presetInventory', icon: Package, color: 'text-emerald-400' },
 ];
 
 export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify }) => {
+  const { t } = useI18n();
   const [modeTab, setModeTab] = useState<'semantic' | 'diff'>('semantic');
   const [query, setQuery] = useState('');
   const [activePreset, setActivePreset] = useState('');
   const [includeUi, setIncludeUi] = useState(false);
   const [useSetter, setUseSetter] = useState(true);
 
-  // Value-Diff Scanner state (CE-style on Managed C# Heap)
   const [scanValue, setScanValue] = useState('');
   const [scanValueMax, setScanValueMax] = useState('');
   const [scanMode, setScanMode] = useState<'exact' | 'unknown' | 'range'>('exact');
@@ -53,7 +54,6 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
   const [loading, setLoading] = useState(false);
   const [editValues, setEditValues] = useState<Record<string, string>>({});
 
-  // Method Invoker modal state
   const [methodModalItem, setMethodModalItem] = useState<ManagedStatItem | null>(null);
   const [methods, setMethods] = useState<StatMethodInfo[]>([]);
   const [methodArgs, setMethodArgs] = useState<Record<string, string[]>>({});
@@ -61,7 +61,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
   const isConnected = !!liveStatus?.connected;
 
   const runSemanticSearch = async (presetOverride?: string) => {
-    if (!isConnected) return onNotify('Game chưa kết nối IPC.', 'error');
+    if (!isConnected) return onNotify(t('gameNotConnectedWarn'), 'error');
     const chosenPreset = presetOverride !== undefined ? presetOverride : activePreset;
     setActivePreset(chosenPreset);
     setLoading(true);
@@ -78,16 +78,16 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
       const drafts: Record<string, string> = {};
       items.forEach((it) => (drafts[it.id] = it.value));
       setEditValues(drafts);
-      onNotify(`Tìm thấy ${items.length} biến C# sống trong bộ nhớ game.`, 'success');
+      onNotify(`Found ${items.length} live C# variables.`, 'success');
     } catch (err: any) {
-      onNotify(err?.message || 'Quét chỉ số thất bại.', 'error');
+      onNotify(err?.message || 'Scan failed.', 'error');
     } finally {
       setLoading(false);
     }
   };
 
   const runFirstScan = async () => {
-    if (!isConnected) return onNotify('Game chưa kết nối IPC.', 'error');
+    if (!isConnected) return onNotify(t('gameNotConnectedWarn'), 'error');
     setLoading(true);
     try {
       const res = await window.unitrans.firstScanStats(gameId, {
@@ -104,9 +104,9 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
       const drafts: Record<string, string> = {};
       items.forEach((it) => (drafts[it.id] = it.value));
       setEditValues(drafts);
-      onNotify(`First Scan: tìm thấy ${res?.totalMatches ?? 0} biến khớp (hiển thị top ${items.length}).`, 'info');
+      onNotify(`First Scan: ${res?.totalMatches ?? 0} matches.`, 'info');
     } catch (err: any) {
-      onNotify(err?.message || 'First Scan thất bại.', 'error');
+      onNotify(err?.message || 'First Scan failed.', 'error');
     } finally {
       setLoading(false);
     }
@@ -127,9 +127,9 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
       const drafts: Record<string, string> = {};
       items.forEach((it) => (drafts[it.id] = it.value));
       setEditValues(drafts);
-      onNotify(`Next Scan (${nextMode}): còn lại ${res?.totalMatches ?? 0} biến khớp!`, 'success');
+      onNotify(`Next Scan (${nextMode}): ${res?.totalMatches ?? 0} remaining.`, 'success');
     } catch (err: any) {
-      onNotify(err?.message || 'Next Scan thất bại.', 'error');
+      onNotify(err?.message || 'Next Scan failed.', 'error');
     } finally {
       setLoading(false);
     }
@@ -158,7 +158,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
         return next;
       });
     } catch (err: any) {
-      onNotify(err?.message || 'Không thể làm mới giá trị.', 'error');
+      onNotify(err?.message || 'Refresh failed.', 'error');
     }
   };
 
@@ -172,12 +172,9 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
         useSetter
       );
       setResults((prev) => prev.map((r) => (r.id === item.id ? { ...r, ...updated } : r)));
-      onNotify(
-        `Đã ghi ${item.path} = ${updated?.value ?? targetVal} (${useSetter ? 'qua Property Setter' : 'trực tiếp Field'}). Hãy lưu game để kiểm chứng!`,
-        'success'
-      );
+      onNotify(`Updated ${item.path} = ${updated?.value ?? targetVal}`, 'success');
     } catch (err: any) {
-      onNotify(err?.message || 'Ghi giá trị thất bại.', 'error');
+      onNotify(err?.message || 'Write failed.', 'error');
     }
   };
 
@@ -189,12 +186,9 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
       setResults((prev) =>
         prev.map((r) => (r.id === item.id ? { ...r, isFrozen: nextFrozen, value: targetVal } : r))
       );
-      onNotify(
-        nextFrozen ? `Đã khóa (Freeze) ${item.path} = ${targetVal}` : `Đã mở khóa ${item.path}`,
-        'info'
-      );
+      onNotify(nextFrozen ? `Frozen ${item.path} = ${targetVal}` : `Unfroze ${item.path}`, 'info');
     } catch (err: any) {
-      onNotify(err?.message || 'Lỗi khóa giá trị.', 'error');
+      onNotify(err?.message || 'Freeze failed.', 'error');
     }
   };
 
@@ -205,7 +199,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
       const res = await window.unitrans.listStatMethods(gameId, item.id);
       setMethods(res?.methods || []);
     } catch (err: any) {
-      onNotify(err?.message || 'Không lấy được danh sách hàm.', 'error');
+      onNotify(err?.message || 'Failed to list methods.', 'error');
     }
   };
 
@@ -214,25 +208,22 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
     const args = methodArgs[method.name] || method.parameters.map(() => '');
     try {
       const res = await window.unitrans.invokeStatMethod(gameId, methodModalItem.id, method.name, args);
-      onNotify(`Đã gọi ${method.name}() -> Kết quả: ${res?.returnValue ?? 'OK'}`, 'success');
+      onNotify(`Invoked ${method.name}() -> ${res?.returnValue ?? 'OK'}`, 'success');
       refreshVisibleValues();
     } catch (err: any) {
-      onNotify(err?.message || 'Gọi hàm thất bại.', 'error');
+      onNotify(err?.message || 'Method invocation failed.', 'error');
     }
   };
 
   return (
     <div className="space-y-4">
-      {/* Banner explaining why this works where Cheat Engine fails */}
       <div className="glass-card rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 border-l-4 border-l-accent-500">
         <div>
           <h2 className="text-sm font-bold text-white flex items-center gap-2">
             <Sliders className="h-4 w-4 text-accent-400" />
-            Unity Managed Stat & Memory Inspector (Vượt giới hạn Cheat Engine)
+            {t('statBannerTitle')}
           </h2>
-          <p className="mt-0.5 text-xs text-slate-400">
-            Quét trực tiếp đối tượng C# sống (<code className="text-slate-200">SaveData / PlayerData / DontDestroyOnLoad / ScriptableObject / Dictionary</code>), tự giải mã <code className="text-emerald-300">ObscuredInt (ACTk)</code> & <code className="text-sky-300">ReactiveProperty</code>, ghi qua Property Setter để game nhận ngay & <b>lưu thẳng vào file Save</b>.
-          </p>
+          <p className="mt-0.5 text-xs text-slate-400">{t('statBannerDesc')}</p>
         </div>
 
         <div className="flex items-center gap-4 text-xs">
@@ -243,7 +234,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
               onChange={(e) => setUseSetter(e.target.checked)}
               className="accent-accent-500"
             />
-            Ưu tiên Property Setter (Đồng bộ UI & Save)
+            {t('preferSetterLabel')}
           </label>
           <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-400">
             <input
@@ -252,7 +243,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
               onChange={(e) => setIncludeUi(e.target.checked)}
               className="accent-accent-500"
             />
-            Hiện cả biến UI
+            {t('includeUiVarsLabel')}
           </label>
         </div>
       </div>
@@ -260,13 +251,10 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
       {!isConnected && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200 flex items-center gap-3">
           <AlertTriangle className="h-5 w-5 shrink-0 text-amber-400" />
-          <span>
-            Game chưa chạy hoặc chưa kết nối IPC. Hãy khởi chạy game từ tab <b>Thư viện Game</b> để quét và chỉnh chỉ số trực tiếp!
-          </span>
+          <span>{t('gameNotConnectedWarn')}</span>
         </div>
       )}
 
-      {/* Mode Switcher + Search Controls */}
       <div className="glass-card rounded-xl p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -278,7 +266,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                   : 'bg-surface-800 text-slate-300 hover:bg-surface-700'
               }`}
             >
-              1. Tìm nhanh theo Tên & Preset (Không cần mò số)
+              {t('modeSemanticTab')}
             </button>
             <button
               onClick={() => setModeTab('diff')}
@@ -288,7 +276,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                   : 'bg-surface-800 text-slate-300 hover:bg-surface-700'
               }`}
             >
-              2. Quét biến động (First / Next Scan chuẩn C#)
+              {t('modeDiffTab')}
             </button>
           </div>
 
@@ -298,13 +286,12 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
             className="btn-secondary text-xs py-1.5"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            Làm mới giá trị đang hiện
+            {t('refreshValuesBtn')}
           </button>
         </div>
 
         {modeTab === 'semantic' ? (
           <div className="space-y-3">
-            {/* Quick R18/RPG Preset Pills */}
             <div className="flex flex-wrap gap-2">
               {PRESETS.map((p) => {
                 const Icon = p.icon;
@@ -321,7 +308,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                     }`}
                   >
                     <Icon className={`h-3.5 w-3.5 ${p.color}`} />
-                    {p.label}
+                    {t(p.labelKey)}
                   </button>
                 );
               })}
@@ -334,7 +321,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && runSemanticSearch()}
-                  placeholder="Nhập từ khóa tên biến / class (VD: money, gold, lust, affection, koukando, 好感度, flag, cg...)"
+                  placeholder={t('statSearchPlaceholder')}
                   className="input-dark pl-9"
                 />
               </div>
@@ -344,12 +331,11 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                 className="btn-primary px-5"
               >
                 {loading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                Quét Metadata C#
+                {t('scanMetadataBtn')}
               </button>
             </div>
           </div>
         ) : (
-          /* Value-Diff Scanner (CE done right on C# managed objects!) */
           <div className="space-y-3">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
               <select
@@ -358,11 +344,11 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                 disabled={hasFirstScan}
                 className="input-dark md:col-span-2"
               >
-                <option value="numeric">Mọi kiểu số (Int/Float)</option>
-                <option value="int">Số nguyên (Int/Long)</option>
-                <option value="float">Số thực (Float/Double)</option>
-                <option value="bool">Boolean (True/False)</option>
-                <option value="all">Tất cả (+ String)</option>
+                <option value="numeric">{t('typeNumeric')}</option>
+                <option value="int">{t('typeInt')}</option>
+                <option value="float">{t('typeFloat')}</option>
+                <option value="bool">{t('typeBool')}</option>
+                <option value="all">{t('typeAll')}</option>
               </select>
 
               <select
@@ -371,15 +357,15 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                 disabled={hasFirstScan}
                 className="input-dark md:col-span-2"
               >
-                <option value="exact">Giá trị chính xác</option>
-                <option value="unknown">Chưa biết giá trị (Unknown)</option>
-                <option value="range">Trong khoảng Min..Max</option>
+                <option value="exact">{t('scanExact')}</option>
+                <option value="unknown">{t('scanUnknown')}</option>
+                <option value="range">{t('scanRange')}</option>
               </select>
 
               <input
                 value={scanValue}
                 onChange={(e) => setScanValue(e.target.value)}
-                placeholder={scanMode === 'unknown' && !hasFirstScan ? 'Bỏ trống (quét mọi số)' : 'Giá trị hiện tại / độ lệch...'}
+                placeholder={scanMode === 'unknown' && !hasFirstScan ? t('scanUnknownPlaceholder') : t('scanValPlaceholder')}
                 className="input-dark md:col-span-4"
               />
 
@@ -387,7 +373,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                 <input
                   value={scanValueMax}
                   onChange={(e) => setScanValueMax(e.target.value)}
-                  placeholder="Giá trị Max"
+                  placeholder={t('scanMaxPlaceholder')}
                   className="input-dark md:col-span-2"
                 />
               )}
@@ -400,12 +386,12 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                     className="btn-primary flex-1"
                   >
                     {loading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                    First Scan
+                    {t('firstScanBtn')}
                   </button>
                 ) : (
                   <button onClick={resetDiffScan} className="btn-danger flex-1">
                     <RotateCcw className="h-4 w-4" />
-                    Reset Scan
+                    {t('resetScanBtn')}
                   </button>
                 )}
               </div>
@@ -413,27 +399,27 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
 
             {hasFirstScan && (
               <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800">
-                <span className="text-xs text-slate-400 mr-1">Lọc lần tiếp (Next Scan):</span>
+                <span className="text-xs text-slate-400 mr-1">{t('nextScanLabel')}</span>
                 <button disabled={loading} onClick={() => runNextScan('exact')} className="btn-primary py-1.5 text-xs">
-                  Đúng bằng giá trị nhập
+                  {t('nextExact')}
                 </button>
                 <button disabled={loading} onClick={() => runNextScan('changed')} className="btn-secondary py-1.5 text-xs">
-                  Đã thay đổi
+                  {t('nextChanged')}
                 </button>
                 <button disabled={loading} onClick={() => runNextScan('increased')} className="btn-secondary py-1.5 text-xs text-emerald-300">
-                  Tăng lên (+)
+                  {t('nextIncreased')}
                 </button>
                 <button disabled={loading} onClick={() => runNextScan('decreased')} className="btn-secondary py-1.5 text-xs text-rose-300">
-                  Giảm xuống (-)
+                  {t('nextDecreased')}
                 </button>
                 <button disabled={loading} onClick={() => runNextScan('increased_by')} className="btn-secondary py-1.5 text-xs">
-                  Tăng thêm đúng N
+                  {t('nextIncBy')}
                 </button>
                 <button disabled={loading} onClick={() => runNextScan('decreased_by')} className="btn-secondary py-1.5 text-xs">
-                  Giảm đi đúng N
+                  {t('nextDecBy')}
                 </button>
                 <button disabled={loading} onClick={() => runNextScan('unchanged')} className="btn-secondary py-1.5 text-xs">
-                  Không đổi
+                  {t('nextUnchanged')}
                 </button>
               </div>
             )}
@@ -441,20 +427,17 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
         )}
       </div>
 
-      {/* Results Table */}
       <div className="glass-card rounded-xl overflow-hidden">
         <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5 text-xs text-slate-400">
           <span>
-            Kết quả: <b className="text-white">{results.length}</b> / {totalMatches} biến tìm thấy (ưu tiên hiển thị <b className="text-emerald-400">SAVE DATA</b> lên đầu)
+            {t('resultsLabel')}: <b className="text-white">{results.length}</b> / {totalMatches}
           </span>
-          <span>Mẹo: Chỉnh giá trị rồi bấm dấu ✓ (hoặc Enter), sau đó thử Save trong game!</span>
+          <span>{t('resultsHint')}</span>
         </div>
 
         <div className="max-h-[calc(100vh-430px)] overflow-y-auto divide-y divide-slate-800/70">
           {results.length === 0 ? (
-            <div className="p-10 text-center text-sm text-slate-400">
-              Chọn 1 Preset nhanh (như <b>Tiền / Gold</b> hoặc <b>Hảo cảm / Lust</b>) hoặc nhập từ khóa để quét toàn bộ biến thực trong game Unity!
-            </div>
+            <div className="p-10 text-center text-sm text-slate-400">{t('statEmptyHint')}</div>
           ) : (
             results.map((item) => (
               <div
@@ -480,7 +463,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
 
                     {item.specialKind === 'OBSCURED' && (
                       <span className="rounded bg-rose-500/20 border border-rose-500/40 px-1.5 py-0.5 text-[10px] font-bold text-rose-300">
-                        OBSCURED / ACTk ĐÃ GIẢI MÃ
+                        {t('obscuredBadge')}
                       </span>
                     )}
                     {item.specialKind === 'REACTIVE' && (
@@ -501,7 +484,6 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                   </p>
                 </div>
 
-                {/* Live Value Editor + Freeze + Methods */}
                 <div className="lg:col-span-5 flex items-center gap-2">
                   <input
                     value={editValues[item.id] ?? item.value}
@@ -511,11 +493,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                     onKeyDown={(e) => e.key === 'Enter' && handleWrite(item)}
                     className="input-dark py-1.5 font-mono text-xs text-emerald-300"
                   />
-                  <button
-                    onClick={() => handleWrite(item)}
-                    className="btn-primary px-2.5 py-1.5 text-xs"
-                    title="Ghi giá trị mới vào bộ nhớ game"
-                  >
+                  <button onClick={() => handleWrite(item)} className="btn-primary px-2.5 py-1.5 text-xs">
                     <Check className="h-3.5 w-3.5" />
                   </button>
                   <button
@@ -525,15 +503,10 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                         ? 'border-amber-400 bg-amber-500/25 text-amber-200'
                         : 'border-slate-700 bg-surface-800 text-slate-400 hover:text-white'
                     }`}
-                    title={item.isFrozen ? 'Đang khóa giá trị (Bấm để mở)' : 'Khóa giá trị (Freeze)'}
                   >
                     {item.isFrozen ? <Lock className="h-3.5 w-3.5" /> : <UnlockKeyhole className="h-3.5 w-3.5" />}
                   </button>
-                  <button
-                    onClick={() => openMethodModal(item)}
-                    className="btn-secondary px-2.5 py-1.5 text-xs"
-                    title="Xem & gọi hàm trên object này (VD: AddMoney, UnlockAllCG, SaveGame)"
-                  >
+                  <button onClick={() => openMethodModal(item)} className="btn-secondary px-2.5 py-1.5 text-xs">
                     <Zap className="h-3.5 w-3.5 text-violet-400" />
                   </button>
                 </div>
@@ -543,7 +516,6 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
         </div>
       </div>
 
-      {/* Method Invoker Modal */}
       {methodModalItem && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
           <div className="glass-card w-full max-w-2xl rounded-2xl p-5 shadow-2xl border border-slate-700">
@@ -551,7 +523,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
               <div>
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
                   <Zap className="h-4 w-4 text-violet-400" />
-                  Gọi Hàm Trực Tiếp (Method Invoker)
+                  {t('methodModalTitle')}
                 </h3>
                 <p className="font-mono text-xs text-slate-400 truncate mt-0.5">{methodModalItem.path}</p>
               </div>
@@ -562,9 +534,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
 
             <div className="mt-4 max-h-[60vh] overflow-y-auto space-y-2.5">
               {methods.length === 0 ? (
-                <p className="text-center text-sm text-slate-400 py-6">
-                  Không tìm thấy hàm public/private có tham số cơ bản trên đối tượng này.
-                </p>
+                <p className="text-center text-sm text-slate-400 py-6">{t('noMethodsFound')}</p>
               ) : (
                 methods.map((m) => {
                   const args = methodArgs[m.name] || m.parameters.map(() => '');
@@ -597,7 +567,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                         ))}
                         <button onClick={() => runInvokeMethod(m)} className="btn-primary py-1 px-3 text-xs">
                           <Play className="h-3 w-3" />
-                          Chạy
+                          {t('runMethodBtn')}
                         </button>
                       </div>
                     </div>

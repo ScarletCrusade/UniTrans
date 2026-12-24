@@ -68,7 +68,10 @@ export interface ProviderConfig {
   temperature: number;
 }
 
+export type UiLanguage = 'en' | 'vi' | 'zh' | 'ja';
+
 export interface AppSettings {
+  uiLanguage: UiLanguage;
   ipcPort: number;
   activeProvider: TranslationProviderId;
   sourceLang: string;

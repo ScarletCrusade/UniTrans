@@ -15,6 +15,7 @@
 
 ### Key Features
 - **Drag & Drop Launch:** Drop any Unity `Game.exe` into the app. Automatically detects **Mono** vs **IL2CPP** (`x64`/`x86`) and sets up BepInEx cleanly without breaking original game files (includes 1-click **Clean Unhook**).
+- **Multi-Language UI:** Switch the app interface anytime between **English**, **Tiếng Việt**, **简体中文**, and **日本語**.
 - **9 Translation Engines:**
   - **Free (No API Key):** Google Translate, Bing/Edge Translate
   - **Cloud AI:** Gemini, OpenAI / OpenRouter / DeepSeek, Claude
@@ -52,6 +53,7 @@ npm run dist:exe       # Package standalone Windows .exe into release/
 
 ### Tính năng chính
 - **Kéo thả là chạy:** Kéo thả file `Game.exe` của game Unity vào app, tự nhận diện **Mono** / **IL2CPP** (`x64`/`x86`) và cài plugin sạch không hỏng file gốc (có nút **Gỡ Hook** 1 bấm).
+- **Giao diện đa ngôn ngữ:** Chuyển đổi tức thì giữa **English**, **Tiếng Việt**, **简体中文** và **日本語**.
 - **9 nguồn dịch linh hoạt:**
   - **Miễn phí không cần key:** Google Translate, Bing/Edge Translate
   - **AI Cloud API:** Gemini, OpenAI / OpenRouter / DeepSeek, Claude

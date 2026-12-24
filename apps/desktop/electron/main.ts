@@ -226,6 +226,7 @@ function registerIpcHandlers(): void {
       updatedAt: new Date().toISOString(),
     };
     store.upsertTranslation(gameId, entry);
+    bridge.syncManualTranslationEntry(gameId, entry);
     // Push live to running Unity game immediately!
     bridge.sendOneWay(gameId, {
       type: 'translation_result',
@@ -255,6 +256,7 @@ function registerIpcHandlers(): void {
       pushItems.push({ key: out.key, translated: out.translated, isFullText: true });
     }
     store.saveTranslations(gameId, db);
+    bridge.invalidateTranslationCache(gameId);
     bridge.sendOneWay(gameId, { type: 'translation_result', items: pushItems });
     return db;
   });
@@ -282,6 +284,7 @@ function registerIpcHandlers(): void {
     const imported = importExternalTranslations(raw, path.basename(res.filePaths[0]));
     const db = { ...store.getTranslations(gameId), ...imported };
     store.saveTranslations(gameId, db);
+    bridge.invalidateTranslationCache(gameId);
 
     const flat: Record<string, string> = {};
     for (const [k, v] of Object.entries(db)) flat[k] = v.translated;

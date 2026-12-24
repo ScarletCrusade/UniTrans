@@ -70,7 +70,7 @@ namespace UniTrans.Mono
 
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            _sweepTimer = 0.65f; // trigger immediate sweep right after scene initializes
+            _sweepTimer = 0.25f; // trigger almost immediate sweep right after scene initializes
         }
 
         private void Update()
@@ -101,9 +101,9 @@ namespace UniTrans.Mono
             _textHooks.Tick();
             DispatchTranslationBatch();
 
-            // 3. Periodic scene text sweep (catches static prefabs & newly opened menus)
+            // 3. Fast periodic scene text sweep (catches static prefabs & newly opened menus)
             _sweepTimer += dt;
-            if (_sweepTimer >= 0.85f)
+            if (_sweepTimer >= 0.32f)
             {
                 _sweepTimer = 0f;
                 _textHooks.SweepActiveSceneTexts();
@@ -173,7 +173,7 @@ namespace UniTrans.Mono
         {
             if (!_ipc.IsConnected || !_config.TranslationEnabled) return;
             long nowMs = Environment.TickCount & int.MaxValue;
-            var batch = _cache.PopBatchIfReady(nowMs, maxBatchSize: 16, flushIntervalMs: 120);
+            var batch = _cache.PopBatchIfReady(nowMs, maxBatchSize: 32, flushIntervalMs: 40);
             if (batch == null || batch.Count == 0) return;
 
             var items = new List<object>(batch.Count);

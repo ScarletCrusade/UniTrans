@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Save, Zap, CheckCircle2, XCircle, RefreshCw, Globe, Cpu, Sparkles } from 'lucide-react';
-import { AppSettings, TranslationProviderId } from '../../shared/types';
+import { AppSettings, TranslationProviderId, UiLanguage } from '../../shared/types';
+import { I18nKey, UI_LANGUAGE_OPTIONS, useI18n } from '../i18n/translations';
 
 interface Props {
   settings: AppSettings;
@@ -11,27 +12,32 @@ interface Props {
 const PROVIDER_META: Array<{
   id: TranslationProviderId;
   name: string;
-  group: 'Miễn phí' | 'AI Cloud API' | 'API Dịch thuật' | 'AI Offline (Không kiểm duyệt R18)';
+  groupKey: I18nKey;
   needsKey: boolean;
   needsBaseUrl: boolean;
   needsModel: boolean;
-  hint: string;
+  hintKey: I18nKey;
 }> = [
-  { id: 'google_free', name: 'Google Translate Free', group: 'Miễn phí', needsKey: false, needsBaseUrl: false, needsModel: false, hint: 'Dùng ngay lập tức, không cần API key.' },
-  { id: 'bing_free', name: 'Bing / Edge Translate Free', group: 'Miễn phí', needsKey: false, needsBaseUrl: false, needsModel: false, hint: 'Hỗ trợ dịch hàng loạt nhanh, không cần key.' },
-  { id: 'gemini', name: 'Google Gemini API', group: 'AI Cloud API', needsKey: true, needsBaseUrl: true, needsModel: true, hint: 'Nhanh, rẻ, hiểu ngữ cảnh VN cực tốt (gemini-2.0-flash).' },
-  { id: 'openai', name: 'OpenAI / OpenRouter / DeepSeek', group: 'AI Cloud API', needsKey: true, needsBaseUrl: true, needsModel: true, hint: 'Đổi Base URL sang OpenRouter hoặc DeepSeek để dùng model không kiểm duyệt.' },
-  { id: 'claude', name: 'Anthropic Claude API', group: 'AI Cloud API', needsKey: true, needsBaseUrl: true, needsModel: true, hint: 'Văn phong tiếng Việt tự nhiên, sắc thái nhân vật tốt.' },
-  { id: 'deepl', name: 'DeepL API (Free / Pro)', group: 'API Dịch thuật', needsKey: true, needsBaseUrl: false, needsModel: false, hint: 'Tự nhận diện key Free (:fx) và Pro.' },
-  { id: 'ollama', name: 'Ollama (Local Offline)', group: 'AI Offline (Không kiểm duyệt R18)', needsKey: false, needsBaseUrl: true, needsModel: true, hint: 'Chạy 100% trên máy (VD: qwen2.5:7b, gemma2, llama3), không kiểm duyệt R18.' },
-  { id: 'lmstudio', name: 'LM Studio (Local Offline)', group: 'AI Offline (Không kiểm duyệt R18)', needsKey: false, needsBaseUrl: true, needsModel: true, hint: 'Kết nối local server http://127.0.0.1:1234/v1.' },
-  { id: 'sakura', name: 'SakuraLLM (Chuyên VN Nhật)', group: 'AI Offline (Không kiểm duyệt R18)', needsKey: false, needsBaseUrl: true, needsModel: true, hint: 'Model chuyên dịch Light Novel / Galgame / R18 Nhật.' },
+  { id: 'google_free', name: 'Google Translate Free', groupKey: 'groupFree', needsKey: false, needsBaseUrl: false, needsModel: false, hintKey: 'hintGoogle' },
+  { id: 'bing_free', name: 'Bing / Edge Translate Free', groupKey: 'groupFree', needsKey: false, needsBaseUrl: false, needsModel: false, hintKey: 'hintBing' },
+  { id: 'gemini', name: 'Google Gemini API', groupKey: 'groupCloudAi', needsKey: true, needsBaseUrl: true, needsModel: true, hintKey: 'hintGemini' },
+  { id: 'openai', name: 'OpenAI / OpenRouter / DeepSeek', groupKey: 'groupCloudAi', needsKey: true, needsBaseUrl: true, needsModel: true, hintKey: 'hintOpenai' },
+  { id: 'claude', name: 'Anthropic Claude API', groupKey: 'groupCloudAi', needsKey: true, needsBaseUrl: true, needsModel: true, hintKey: 'hintClaude' },
+  { id: 'deepl', name: 'DeepL API (Free / Pro)', groupKey: 'groupMachineApi', needsKey: true, needsBaseUrl: false, needsModel: false, hintKey: 'hintDeepl' },
+  { id: 'ollama', name: 'Ollama (Local Offline)', groupKey: 'groupLocalAi', needsKey: false, needsBaseUrl: true, needsModel: true, hintKey: 'hintOllama' },
+  { id: 'lmstudio', name: 'LM Studio (Local Offline)', groupKey: 'groupLocalAi', needsKey: false, needsBaseUrl: true, needsModel: true, hintKey: 'hintLmstudio' },
+  { id: 'sakura', name: 'SakuraLLM (VN / LN)', groupKey: 'groupLocalAi', needsKey: false, needsBaseUrl: true, needsModel: true, hintKey: 'hintSakura' },
 ];
 
 export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNotify }) => {
+  const { t, lang, setLang } = useI18n();
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; sample?: string; latencyMs: number; error?: string } | null>(null);
+
+  useEffect(() => {
+    setDraft((prev) => ({ ...prev, uiLanguage: lang }));
+  }, [lang]);
 
   const activeMeta = PROVIDER_META.find((p) => p.id === draft.activeProvider) || PROVIDER_META[0];
   const activeCfg = draft.providers[draft.activeProvider];
@@ -51,7 +57,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
 
   const handleSave = async () => {
     await onSaveSettings(draft);
-    onNotify('Đã lưu cấu hình bộ máy dịch & kết nối!', 'success');
+    onNotify('Settings saved!', 'success');
   };
 
   const handleTest = async () => {
@@ -61,7 +67,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
       const res = await window.unitrans.testProvider(draft.activeProvider, draft);
       setTestResult(res);
     } catch (err: any) {
-      setTestResult({ ok: false, latencyMs: 0, error: err?.message || 'Test thất bại.' });
+      setTestResult({ ok: false, latencyMs: 0, error: err?.message || 'Test failed.' });
     } finally {
       setTesting(false);
     }
@@ -69,63 +75,82 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
 
   return (
     <div className="space-y-5 max-w-5xl">
-      {/* Language & Global IPC */}
       <div className="glass-card rounded-xl p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-white flex items-center gap-2">
             <Globe className="h-4 w-4 text-accent-400" />
-            Ngôn ngữ Dịch & Cổng Kết Nối Game (IPC)
+            {t('langAndIpcTitle')}
           </h2>
           <button onClick={handleSave} className="btn-primary text-xs">
             <Save className="h-4 w-4" />
-            Lưu Cài Đặt
+            {t('saveSettingsBtn')}
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Ngôn ngữ gốc (Game)</label>
+            <label className="block text-xs text-slate-400 mb-1">{t('uiLanguageLabel')}</label>
+            <select
+              value={draft.uiLanguage || lang}
+              onChange={(e) => {
+                const nextLang = e.target.value as UiLanguage;
+                setDraft({ ...draft, uiLanguage: nextLang });
+                setLang(nextLang);
+              }}
+              className="input-dark"
+            >
+              {UI_LANGUAGE_OPTIONS.map((opt) => (
+                <option key={opt.code} value={opt.code}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">{t('sourceLangLabel')}</label>
             <select
               value={draft.sourceLang}
               onChange={(e) => setDraft({ ...draft, sourceLang: e.target.value })}
               className="input-dark"
             >
-              <option value="ja">Tiếng Nhật (Japanese)</option>
-              <option value="en">Tiếng Anh (English)</option>
-              <option value="zh">Tiếng Trung (Chinese)</option>
-              <option value="ko">Tiếng Hàn (Korean)</option>
-              <option value="auto">Tự động phát hiện</option>
+              <option value="ja">{t('langJa')}</option>
+              <option value="en">{t('langEn')}</option>
+              <option value="zh">{t('langZh')}</option>
+              <option value="ko">{t('langKo')}</option>
+              <option value="auto">{t('langAuto')}</option>
             </select>
           </div>
 
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Ngôn ngữ đích</label>
+            <label className="block text-xs text-slate-400 mb-1">{t('targetLangLabel')}</label>
             <select
               value={draft.targetLang}
               onChange={(e) => setDraft({ ...draft, targetLang: e.target.value })}
               className="input-dark"
             >
-              <option value="vi">Tiếng Việt (Vietnamese)</option>
-              <option value="en">Tiếng Anh (English)</option>
-              <option value="zh">Tiếng Trung (Chinese)</option>
-              <option value="ko">Tiếng Hàn (Korean)</option>
+              <option value="vi">{t('langVi')}</option>
+              <option value="en">{t('langEn')}</option>
+              <option value="zh">{t('langZh')}</option>
+              <option value="ko">{t('langKo')}</option>
+              <option value="ja">{t('langJa')}</option>
             </select>
           </div>
 
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Số câu mỗi đợt dịch (Batch)</label>
+            <label className="block text-xs text-slate-400 mb-1">{t('batchSizeLabel')}</label>
             <input
               type="number"
               min={1}
-              max={25}
+              max={50}
               value={draft.batchSize}
-              onChange={(e) => setDraft({ ...draft, batchSize: Number(e.target.value) || 8 })}
+              onChange={(e) => setDraft({ ...draft, batchSize: Math.max(1, Math.min(50, Number(e.target.value) || 20)) })}
               className="input-dark"
             />
           </div>
 
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Cổng IPC (127.0.0.1)</label>
+            <label className="block text-xs text-slate-400 mb-1">{t('ipcPortInputLabel')}</label>
             <input
               type="number"
               value={draft.ipcPort}
@@ -134,13 +159,15 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
             />
           </div>
         </div>
+
+        <p className="text-[11px] text-slate-400">{t('batchHint')}</p>
       </div>
 
       {/* Provider Selector Grid */}
       <div className="glass-card rounded-xl p-5 space-y-4">
         <h2 className="text-sm font-bold text-white flex items-center gap-2">
           <Cpu className="h-4 w-4 text-accent-400" />
-          Chọn Bộ Máy Dịch (9 Engine: Miễn phí, Cloud AI, DeepL, AI Offline)
+          {t('chooseEngineTitle')}
         </h2>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
@@ -160,34 +187,35 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
                 }`}
               >
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-accent-400">
-                  {p.group}
+                  {t(p.groupKey)}
                 </div>
                 <div className="mt-0.5 text-sm font-bold text-white">{p.name}</div>
-                <div className="mt-1 text-xs text-slate-400 line-clamp-2">{p.hint}</div>
+                <div className="mt-1 text-xs text-slate-400 line-clamp-2">{t(p.hintKey)}</div>
               </button>
             );
           })}
         </div>
 
-        {/* Selected Provider Details */}
         <div className="rounded-xl border border-slate-800 bg-surface-950/70 p-4 space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-white">Cấu hình: {activeMeta.name}</span>
+            <span className="text-sm font-semibold text-white">
+              {t('configForLabel')}: {activeMeta.name}
+            </span>
             <button disabled={testing} onClick={handleTest} className="btn-secondary text-xs py-1.5">
               {testing ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5 text-amber-400" />}
-              Kiểm tra dịch thử (Test)
+              {t('testTranslationBtn')}
             </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {activeMeta.needsKey && (
               <div>
-                <label className="block text-xs text-slate-400 mb-1">API Key</label>
+                <label className="block text-xs text-slate-400 mb-1">{t('apiKeyLabel')}</label>
                 <input
                   type="password"
                   value={activeCfg.apiKey}
                   onChange={(e) => updateProviderField('apiKey', e.target.value)}
-                  placeholder="Nhập API Key..."
+                  placeholder={t('apiKeyPlaceholder')}
                   className="input-dark font-mono"
                 />
               </div>
@@ -195,7 +223,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
 
             {activeMeta.needsBaseUrl && (
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Endpoint Base URL</label>
+                <label className="block text-xs text-slate-400 mb-1">{t('baseUrlLabel')}</label>
                 <input
                   value={activeCfg.baseUrl}
                   onChange={(e) => updateProviderField('baseUrl', e.target.value)}
@@ -206,7 +234,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
 
             {activeMeta.needsModel && (
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Tên Model</label>
+                <label className="block text-xs text-slate-400 mb-1">{t('modelNameLabel')}</label>
                 <input
                   value={activeCfg.model}
                   onChange={(e) => updateProviderField('model', e.target.value)}
@@ -250,13 +278,13 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
                 {testResult.ok ? (
                   <>
                     <div>
-                      <b>Thành công ({testResult.latencyMs}ms)!</b> Câu gốc: <code>おはようございます、先輩！</code>
+                      <b>{t('testSuccess')} ({testResult.latencyMs}ms)!</b> {t('testOrigLabel')}: <code>おはようございます、先輩！</code>
                     </div>
-                    <div className="mt-1 text-white font-medium">Kết quả dịch: {testResult.sample}</div>
+                    <div className="mt-1 text-white font-medium">{t('testOutLabel')}: {testResult.sample}</div>
                   </>
                 ) : (
                   <div>
-                    <b>Lỗi kết nối:</b> {testResult.error}
+                    <b>{t('testFailLabel')}:</b> {testResult.error}
                   </div>
                 )}
               </div>
@@ -265,21 +293,21 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
         </div>
       </div>
 
-      {/* AI System Prompt Presets (R18 / VN friendly) */}
+      {/* AI System Prompt Presets */}
       <div className="glass-card rounded-xl p-5 space-y-3">
         <h2 className="text-sm font-bold text-white flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-accent-400" />
-          Phong cách dịch AI (System Prompt)
+          {t('promptStyleTitle')}
         </h2>
 
         <div className="flex flex-wrap gap-2">
           {(
             [
-              { id: 'r18_vn_vi', label: 'VN / R18 Tiếng Việt tự nhiên (Không làm nhạt)' },
-              { id: 'natural_vi', label: 'Tiếng Việt chuẩn mượt mà' },
-              { id: 'natural_en', label: 'Natural English VN/R18' },
-              { id: 'literal', label: 'Dịch sát nghĩa' },
-              { id: 'custom', label: 'Tùy chỉnh Prompt riêng' },
+              { id: 'r18_vn_vi', labelKey: 'promptR18Vi' as I18nKey },
+              { id: 'natural_vi', labelKey: 'promptNaturalVi' as I18nKey },
+              { id: 'natural_en', labelKey: 'promptNaturalEn' as I18nKey },
+              { id: 'literal', labelKey: 'promptLiteral' as I18nKey },
+              { id: 'custom', labelKey: 'promptCustom' as I18nKey },
             ] as const
           ).map((preset) => (
             <button
@@ -291,7 +319,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
                   : 'border-slate-700 bg-surface-900 text-slate-300 hover:border-slate-500'
               }`}
             >
-              {preset.label}
+              {t(preset.labelKey)}
             </button>
           ))}
         </div>

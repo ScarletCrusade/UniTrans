@@ -1,7 +1,7 @@
 import net from 'net';
 import crypto from 'crypto';
 import { EventEmitter } from 'events';
-import { ConnectedGameStatus } from '../../shared/types';
+import { ConnectedGameStatus, TranslationEntry } from '../../shared/types';
 import { ProfileStore } from './profileStore';
 import { TranslationHub } from './translationHub';
 
@@ -26,6 +26,9 @@ export class BridgeServer extends EventEmitter {
   private server: net.Server | null = null;
   private sessions = new Map<string, ActiveSession>();
   private pendingRpcs = new Map<string, PendingRpc>();
+  private memoryCache = new Map<string, Record<string, TranslationEntry>>();
+  private flushTimers = new Map<string, NodeJS.Timeout>();
+  private inFlightKeys = new Map<string, Set<string>>();
   private port = 39555;
 
   constructor(
@@ -58,6 +61,7 @@ export class BridgeServer extends EventEmitter {
   }
 
   public stop(): void {
+    this.flushAllPendingWrites();
     for (const s of this.sessions.values()) {
       try {
         s.socket.destroy();
@@ -70,6 +74,55 @@ export class BridgeServer extends EventEmitter {
       this.server.close();
       this.server = null;
     }
+  }
+
+  public invalidateTranslationCache(gameId: string): void {
+    this.memoryCache.delete(gameId);
+  }
+
+  public syncManualTranslationEntry(gameId: string, entry: TranslationEntry): void {
+    const db = this.getCachedDb(gameId);
+    db[entry.original] = entry;
+  }
+
+  private getCachedDb(gameId: string): Record<string, TranslationEntry> {
+    let db = this.memoryCache.get(gameId);
+    if (!db) {
+      db = this.store.getTranslations(gameId);
+      this.memoryCache.set(gameId, db);
+    }
+    return db;
+  }
+
+  private scheduleDiskFlush(gameId: string): void {
+    if (this.flushTimers.has(gameId)) return;
+    const timer = setTimeout(() => {
+      this.flushTimers.delete(gameId);
+      const db = this.memoryCache.get(gameId);
+      if (db) {
+        try {
+          this.store.saveTranslations(gameId, db);
+        } catch {
+          // ignore best-effort background write error
+        }
+      }
+    }, 1000);
+    this.flushTimers.set(gameId, timer);
+  }
+
+  private flushAllPendingWrites(): void {
+    for (const [gameId, timer] of this.flushTimers.entries()) {
+      clearTimeout(timer);
+      const db = this.memoryCache.get(gameId);
+      if (db) {
+        try {
+          this.store.saveTranslations(gameId, db);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.flushTimers.clear();
   }
 
   public getConnectedGames(): ConnectedGameStatus[] {
@@ -259,7 +312,13 @@ export class BridgeServer extends EventEmitter {
 
     const settings = this.store.getSettings();
     const glossary = this.store.getGlossary(gameId);
-    const saved = this.store.getTranslations(gameId);
+    const saved = this.getCachedDb(gameId);
+
+    let activeSet = this.inFlightKeys.get(gameId);
+    if (!activeSet) {
+      activeSet = new Set<string>();
+      this.inFlightKeys.set(gameId, activeSet);
+    }
 
     const immediateResults: Array<{ key: string; translated: string; isFullText: boolean }> = [];
     const toTranslate: Array<{ key: string; original: string; masked: string; componentType: string; sceneName: string }> = [];
@@ -269,7 +328,8 @@ export class BridgeServer extends EventEmitter {
       if (!key) continue;
       if (saved[key]?.translated) {
         immediateResults.push({ key, translated: saved[key].translated, isFullText: true });
-      } else {
+      } else if (!activeSet.has(key)) {
+        activeSet.add(key);
         toTranslate.push({
           key,
           original: String(item.original || key),
@@ -286,44 +346,57 @@ export class BridgeServer extends EventEmitter {
 
     if (toTranslate.length === 0) return;
 
-    // Chunk by configured batchSize
-    const chunkSize = Math.max(1, Math.min(25, settings.batchSize || 10));
+    // Split by user-configured batch size (up to 50) and run up to 3 chunks concurrently,
+    // streaming every completed chunk immediately back to the Unity game!
+    const chunkSize = Math.max(1, Math.min(50, settings.batchSize || 20));
+    const chunks: Array<typeof toTranslate> = [];
     for (let i = 0; i < toTranslate.length; i += chunkSize) {
-      const chunk = toTranslate.slice(i, i + chunkSize);
-      const outputs = await this.translationHub.translateBatch(chunk, settings, glossary);
-      const now = new Date().toISOString();
+      chunks.push(toTranslate.slice(i, i + chunkSize));
+    }
 
-      const outbound: Array<{ key: string; translated: string; isFullText: boolean }> = [];
-      const currentDb = this.store.getTranslations(gameId);
+    const processChunk = async (chunk: typeof toTranslate) => {
+      try {
+        const outputs = await this.translationHub.translateBatch(chunk, settings, glossary);
+        const now = new Date().toISOString();
+        const outbound: Array<{ key: string; translated: string; isFullText: boolean }> = [];
+        const currentDb = this.getCachedDb(gameId);
 
-      for (let j = 0; j < outputs.length; j++) {
-        const out = outputs[j];
-        const src = chunk[j];
-        if (!out.translated) continue;
+        for (let j = 0; j < outputs.length; j++) {
+          const out = outputs[j];
+          const src = chunk[j];
+          if (!out.translated) continue;
 
-        outbound.push({ key: out.key, translated: out.translated, isFullText: false });
-        currentDb[src.original] = {
-          original: src.original,
-          translated: out.translated,
-          componentType: src.componentType,
-          sceneName: src.sceneName,
-          manual: false,
-          updatedAt: now,
-        };
+          outbound.push({ key: out.key, translated: out.translated, isFullText: false });
+          currentDb[src.original] = {
+            original: src.original,
+            translated: out.translated,
+            componentType: src.componentType,
+            sceneName: src.sceneName,
+            manual: false,
+            updatedAt: now,
+          };
 
-        this.emit('text-captured', {
-          gameId,
-          original: src.original,
-          translated: out.translated,
-          componentType: src.componentType,
-          sceneName: src.sceneName,
-        });
+          this.emit('text-captured', {
+            gameId,
+            original: src.original,
+            translated: out.translated,
+            componentType: src.componentType,
+            sceneName: src.sceneName,
+          });
+        }
+
+        if (outbound.length > 0) {
+          this.sendOneWay(gameId, { type: 'translation_result', items: outbound });
+          this.scheduleDiskFlush(gameId);
+        }
+      } finally {
+        for (const item of chunk) activeSet!.delete(item.key);
       }
+    };
 
-      this.store.saveTranslations(gameId, currentDb);
-      if (outbound.length > 0) {
-        this.sendOneWay(gameId, { type: 'translation_result', items: outbound });
-      }
+    const chunkConcurrency = 3;
+    for (let i = 0; i < chunks.length; i += chunkConcurrency) {
+      await Promise.all(chunks.slice(i, i + chunkConcurrency).map(processChunk));
     }
   }
 }

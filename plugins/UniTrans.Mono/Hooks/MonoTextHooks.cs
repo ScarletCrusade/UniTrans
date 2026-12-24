@@ -31,7 +31,7 @@ namespace UniTrans.Mono.Hooks
         private readonly RuntimeConfig _config;
         private readonly TranslationCache _cache;
         private readonly VietnameseFontPatcher _fontPatcher;
-        private readonly TypewriterDebouncer _debouncer = new TypewriterDebouncer(220);
+        private readonly TypewriterDebouncer _debouncer = new TypewriterDebouncer(130);
         private readonly Action<string> _log;
         private readonly Action<string, string, string, string> _onTextCaptured;
 

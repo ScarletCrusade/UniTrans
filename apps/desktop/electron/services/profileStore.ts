@@ -18,11 +18,12 @@ Quy tắc bắt buộc:
 
 export function createDefaultSettings(): AppSettings {
   return {
+    uiLanguage: 'vi',
     ipcPort: 39555,
     activeProvider: 'google_free',
     sourceLang: 'ja',
     targetLang: 'vi',
-    batchSize: 10,
+    batchSize: 20,
     promptPreset: 'r18_vn_vi',
     customPrompt: DEFAULT_R18_VN_VI_PROMPT,
     providers: {
