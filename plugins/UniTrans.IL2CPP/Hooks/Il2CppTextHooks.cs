@@ -35,6 +35,7 @@ namespace UniTrans.IL2CPP.Hooks
         private Type _uguiTextType;
         private Type _tmpTextType;
         private Type _textMeshType;
+        private PropertyInfo _utageGenNovelTextProp;
 
         public int HookedComponentCount => _tracked.Count;
         public int TranslatedAppliedCount { get; private set; }
@@ -81,12 +82,64 @@ namespace UniTrans.IL2CPP.Hooks
                     _log?.Invoke("[IL2CPP Hooks] Patched TMPro.TMP_Text.set_text");
                 }
 
+                // Also patch SetText(string, ...) overloads
+                foreach (var m in _tmpTextType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    if (m.Name == "SetText")
+                    {
+                        var ps = m.GetParameters();
+                        if (ps.Length >= 1 && ps[0].ParameterType == typeof(string))
+                        {
+                            try
+                            {
+                                harmony.Patch(m, prefix: new HarmonyMethod(typeof(Il2CppTextHooks), nameof(Prefix_TmpSetTextOverload)));
+                                patched++;
+                            }
+                            catch { }
+                        }
+                    }
+                }
+
                 var setMaxVis = _tmpTextType.GetProperty("maxVisibleCharacters", BindingFlags.Public | BindingFlags.Instance)?.GetSetMethod();
                 if (setMaxVis != null)
                 {
                     try
                     {
                         harmony.Patch(setMaxVis, prefix: new HarmonyMethod(typeof(Il2CppTextHooks), nameof(Prefix_TmpMaxVisibleChars)));
+                        _log?.Invoke("[IL2CPP Hooks] Patched TMPro.TMP_Text.maxVisibleCharacters scaler");
+                    }
+                    catch { }
+                }
+            }
+
+            // Utage VN Engine: scale LengthOfView so longer Vietnamese/English translations NEVER get truncated mid-sentence!
+            var utageNovelType = Il2CppTypeLookup.Find("Utage.UguiNovelText");
+            if (utageNovelType != null)
+            {
+                var setLen = utageNovelType.GetProperty("LengthOfView", BindingFlags.Public | BindingFlags.Instance)?.GetSetMethod();
+                if (setLen != null)
+                {
+                    try
+                    {
+                        harmony.Patch(setLen, prefix: new HarmonyMethod(typeof(Il2CppTextHooks), nameof(Prefix_UtageLengthOfView)));
+                        _log?.Invoke("[IL2CPP Hooks] Patched Utage.UguiNovelText.LengthOfView scaler");
+                    }
+                    catch { }
+                }
+            }
+
+            var utageGenType = Il2CppTypeLookup.Find("Utage.UguiNovelTextGenerator");
+            if (utageGenType != null)
+            {
+                _utageGenNovelTextProp = utageGenType.GetProperty("NovelText", BindingFlags.Public | BindingFlags.Instance)
+                                         ?? utageGenType.GetProperty("novelText", BindingFlags.Public | BindingFlags.Instance);
+                var setLen = utageGenType.GetProperty("LengthOfView", BindingFlags.Public | BindingFlags.Instance)?.GetSetMethod();
+                if (setLen != null)
+                {
+                    try
+                    {
+                        harmony.Patch(setLen, prefix: new HarmonyMethod(typeof(Il2CppTextHooks), nameof(Prefix_UtageGeneratorLengthOfView)));
+                        _log?.Invoke("[IL2CPP Hooks] Patched Utage.UguiNovelTextGenerator.LengthOfView scaler");
                     }
                     catch { }
                 }
@@ -122,14 +175,50 @@ namespace UniTrans.IL2CPP.Hooks
             }
         }
 
-        private static void Prefix_TmpMaxVisibleChars(object __instance, ref int value)
+        private static void Prefix_TmpSetTextOverload(object __instance, ref string sourceText)
         {
             var self = Instance;
-            if (self == null || !self._config.TranslationEnabled || value <= 0 || value >= 9999)
+            if (self == null || self._isApplyingInternally || __instance == null || string.IsNullOrEmpty(sourceText))
                 return;
-            if (!Il2CppUnityHelper.IsUnityObjectAlive(__instance)) return;
 
-            int id = Il2CppUnityHelper.GetInstanceId(__instance);
+            if (Il2CppUnityHelper.IsUnityObjectAlive(__instance))
+            {
+                sourceText = self.HandleIncomingText(__instance, sourceText);
+            }
+        }
+
+        private static void Prefix_TmpMaxVisibleChars(object __instance, ref int value)
+        {
+            ScaleVisibleCharLimit(__instance, ref value);
+        }
+
+        private static void Prefix_UtageLengthOfView(object __instance, ref int value)
+        {
+            ScaleVisibleCharLimit(__instance, ref value);
+        }
+
+        private static void Prefix_UtageGeneratorLengthOfView(object __instance, ref int value)
+        {
+            var self = Instance;
+            if (self == null || self._utageGenNovelTextProp == null || __instance == null || value <= 0 || value >= 9999)
+                return;
+            try
+            {
+                var novelText = self._utageGenNovelTextProp.GetValue(__instance, null);
+                if (novelText != null)
+                    ScaleVisibleCharLimit(novelText, ref value);
+            }
+            catch { }
+        }
+
+        private static void ScaleVisibleCharLimit(object textComp, ref int value)
+        {
+            var self = Instance;
+            if (self == null || self._isApplyingInternally || !self._config.TranslationEnabled || value <= 0 || value >= 9999)
+                return;
+            if (!Il2CppUnityHelper.IsUnityObjectAlive(textComp)) return;
+
+            int id = Il2CppUnityHelper.GetInstanceId(textComp);
             if (self._tracked.TryGetValue(id, out var entry) &&
                 !string.IsNullOrEmpty(entry.OriginalText) &&
                 !string.IsNullOrEmpty(entry.TranslatedText))
@@ -138,7 +227,9 @@ namespace UniTrans.IL2CPP.Hooks
                 int transLen = Math.Max(1, RichTextProcessor.StripAllTags(entry.TranslatedText).Length);
                 if (transLen > origLen)
                 {
-                    value = value >= origLen ? transLen + 16 : (int)Math.Ceiling(value * ((double)transLen / origLen));
+                    value = value >= origLen
+                        ? transLen + 32
+                        : (int)Math.Ceiling(value * ((double)transLen / origLen));
                 }
             }
         }
@@ -164,6 +255,7 @@ namespace UniTrans.IL2CPP.Hooks
                 entry.TranslatedText = translated;
                 entry.LastAppliedText = translated;
                 ApplyFont(comp, kind, translated);
+                ExpandVisibleCharLimitIfClipped(comp, kind, translated);
                 TranslatedAppliedCount++;
                 _onTextCaptured?.Invoke(incoming, translated, kind, GetActiveSceneName());
                 return translated;
@@ -303,9 +395,47 @@ namespace UniTrans.IL2CPP.Hooks
                 if (patchFont) ApplyFont(comp, entry.Kind, val);
                 entry.LastAppliedText = val;
                 entry.TextProp.SetValue(comp, val, null);
+                if (patchFont) ExpandVisibleCharLimitIfClipped(comp, entry.Kind, val);
             }
             catch { }
             finally { _isApplyingInternally = false; }
+        }
+
+        /// <summary>
+        /// When an async translation arrives after Utage or TMP already finished typing at the shorter
+        /// original string length, expand LengthOfView / maxVisibleCharacters so nothing gets clipped!
+        /// </summary>
+        private static void ExpandVisibleCharLimitIfClipped(object comp, string kind, string translated)
+        {
+            if (comp == null || string.IsNullOrEmpty(translated)) return;
+            int transLen = RichTextProcessor.StripAllTags(translated).Length;
+            if (transLen <= 0) return;
+
+            try
+            {
+                var t = comp.GetType();
+                if (kind == "TMP")
+                {
+                    var p = t.GetProperty("maxVisibleCharacters", BindingFlags.Public | BindingFlags.Instance);
+                    if (p != null && p.CanRead && p.CanWrite)
+                    {
+                        int cur = Convert.ToInt32(p.GetValue(comp, null));
+                        if (cur > 0 && cur < transLen)
+                            p.SetValue(comp, transLen + 32, null);
+                    }
+                }
+                else if (kind == "uGUI")
+                {
+                    var p = t.GetProperty("LengthOfView", BindingFlags.Public | BindingFlags.Instance);
+                    if (p != null && p.CanRead && p.CanWrite)
+                    {
+                        int cur = Convert.ToInt32(p.GetValue(comp, null));
+                        if (cur > 0 && cur < transLen)
+                            p.SetValue(comp, transLen + 32, null);
+                    }
+                }
+            }
+            catch { }
         }
 
         private void ApplyFont(object comp, string kind, string translated)

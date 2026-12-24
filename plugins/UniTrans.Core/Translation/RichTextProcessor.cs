@@ -33,7 +33,7 @@ namespace UniTrans.Core.Translation
             RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
 
         private static readonly Regex PlaceholderRegex = new Regex(
-            @"(\{\d+(?::[^}]*)?\}|%[-+#0 ]*\d*(?:\.\d+)?[hlL]?[diuoxXfFeEgGaAcspn%]|\\[nrt])",
+            @"(\{\d+(?::[^}]*)?\}|(?<!\d)%[-+#0]*\d*(?:\.\d+)?(?:[diuoxXfFeEgGcs]|%)(?![A-Za-z])|\\[nrt])",
             RegexOptions.Compiled);
 
         private static readonly Regex OuterTagRegex = new Regex(

@@ -148,6 +148,16 @@ describe('Translation Hub Helpers (Glossary, LLM JSON Parser, MTool Import/Expor
     expect(restored).toContain('<color=#7bdb3b>');
     expect(restored).toContain('</color>');
 
+    // Percentage phrases like "40% Affection" and "40% Libido" must NOT be mistaken for C printf specifiers!
+    const pct1 = maskRichText("Unlock by viewing Inoue Sanae's 40% Affection Event");
+    expect(pct1.inlineTokens).toEqual([]);
+    expect(pct1.maskedCore).toBe("Unlock by viewing Inoue Sanae's 40% Affection Event");
+    const pct2 = maskRichText("Unlock by viewing Inoue Sanae's 40% Libido Event");
+    expect(pct2.inlineTokens).toEqual([]);
+    expect(pct2.maskedCore).toBe("Unlock by viewing Inoue Sanae's 40% Libido Event");
+    const realFmt = maskRichText('Gain %d gold (%.1f%%) for %s');
+    expect(realFmt.inlineTokens).toEqual(['%d', '%.1f', '%%', '%s']);
+
     // Verify ProfileStore auto-heals corrupted cache on load AND separates caches by targetLang
     const dataDir = makeTempDir('unitrans-heal-');
     const store = new ProfileStore(dataDir);

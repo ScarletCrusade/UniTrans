@@ -162,6 +162,50 @@ namespace UniTrans.Tests
         }
     }
 
+    // Faithful simulation of BepInEx 6 Il2CppInterop proxies: zero managed instance fields,
+    // native fields exposed via NativeFieldInfoPtr_* + PropertyInfo getters/setters!
+    public sealed class FakeIl2CppKeyedInt
+    {
+        private static readonly IntPtr NativeFieldInfoPtr_m_key = new IntPtr(1001);
+        private static readonly IntPtr NativeFieldInfoPtr_m_value = new IntPtr(1002);
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FakeIl2CppKeyedInt, object[]> NativeHeap =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<FakeIl2CppKeyedInt, object[]>();
+
+        public FakeIl2CppKeyedInt(string k, int v) => NativeHeap.Add(this, new object[] { k, v });
+        public string m_key { get => (string)NativeHeap.GetOrCreateValue(this)[0]; set => NativeHeap.GetOrCreateValue(this)[0] = value; }
+        public int m_value { get => (int)NativeHeap.GetOrCreateValue(this)[1]; set => NativeHeap.GetOrCreateValue(this)[1] = value; }
+    }
+
+    public sealed class FakeIl2CppPlayerDataObject
+    {
+        private static readonly IntPtr NativeFieldInfoPtr_m_cache = new IntPtr(2001);
+        private static readonly IntPtr NativeFieldInfoPtr_m_actionPointAmount = new IntPtr(2002);
+        private static readonly IntPtr NativeFieldInfoPtr_m_params = new IntPtr(2003);
+        private static readonly IntPtr NativeMethodInfoPtr_AddCurrency_Public_Void_Int32_0 = new IntPtr(9999999);
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FakeIl2CppPlayerDataObject, object[]> NativeHeap =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<FakeIl2CppPlayerDataObject, object[]>();
+
+        private static FakeIl2CppPlayerDataObject _hiddenCache;
+        public static FakeIl2CppPlayerDataObject m_cache { get => _hiddenCache; set => _hiddenCache = value; }
+
+        public FakeIl2CppPlayerDataObject()
+        {
+            NativeHeap.Add(this, new object[]
+            {
+                5,
+                new List<FakeIl2CppKeyedInt>
+                {
+                    new FakeIl2CppKeyedInt("currency", 500),
+                    new FakeIl2CppKeyedInt("Affection", 40)
+                }
+            });
+        }
+
+        public int m_actionPointAmount { get => (int)NativeHeap.GetOrCreateValue(this)[0]; set => NativeHeap.GetOrCreateValue(this)[0] = value; }
+        public List<FakeIl2CppKeyedInt> m_params { get => (List<FakeIl2CppKeyedInt>)NativeHeap.GetOrCreateValue(this)[1]; set => NativeHeap.GetOrCreateValue(this)[1] = value; }
+    }
+
     public sealed class FakeSaveMgr : GenericSingleton<FakeSaveMgr>
     {
         public FakeIslandRootData data { get; private set; } = new FakeIslandRootData();
@@ -471,6 +515,57 @@ namespace UniTrans.Tests
             Assert.True(PresetKeywords.MatchesQueryOrPreset("Global.Global.superMan", "", "flags_unlock"));
             Assert.True(PresetKeywords.MatchesQueryOrPreset("HappyGame.SaveMgr.data.m_firstData.goodsCount[PhysiqueLv]", "", "stats"));
             Assert.True(PresetKeywords.MatchesQueryOrPreset("HappyGame.SaveMgr.data.m_firstData.goodsCount[coin]", "", "money"));
+        }
+
+        [Fact]
+        public void ManagedInspector_Il2CppProxy_SkipsIntPtrNoise_AndReadsWritesFieldBackedPropertiesAndKeyedLists()
+        {
+            // Also verify percentage text like "40% Affection" & "40% Libido" is NOT mangled by printf placeholder regex!
+            var pctMask = RichTextProcessor.Mask("Unlock by viewing Inoue Sanae's 40% Affection Event and 40% Libido Event");
+            Assert.Empty(pctMask.InlineTokens);
+            Assert.Equal("Unlock by viewing Inoue Sanae's 40% Affection Event and 40% Libido Event", pctMask.MaskedCore);
+
+            var fmtMask = RichTextProcessor.Mask("Earned %d gold (%.1f%%) for %s!");
+            Assert.Equal(4, fmtMask.InlineTokens.Count);
+
+            // Simulate Il2CppInterop proxy with NativeFieldInfoPtr_* / NativeMethodInfoPtr_* IntPtrs + static m_cache property
+            var liveObj = new FakeIl2CppPlayerDataObject();
+            FakeIl2CppPlayerDataObject.m_cache = liveObj;
+
+            var bridge = new FakeRuntimeBridge();
+            bridge.Roots.Add(new RootObjectDescriptor
+            {
+                Name = "PlayerDataObject",
+                RootKind = "Static",
+                SceneName = "Global",
+                StaticType = typeof(FakeIl2CppPlayerDataObject)
+            });
+
+            var engine = new ManagedInspectorEngine(bridge);
+
+            // 1. Money preset must find [0:currency].m_value = 500 AND NEVER return any IntPtr NativeMethodInfoPtr!
+            var moneyRes = engine.SearchByNameDetailed("", "money", includeUi: false, hideConfigs: true);
+            var moneyItems = moneyRes["items"] as List<object>;
+            Assert.NotNull(moneyItems);
+            Assert.Single(moneyItems);
+            var curr = moneyItems[0] as Dictionary<string, object>;
+            Assert.NotEqual("IntPtr", curr["valueType"].ToString());
+            Assert.Contains("[0:currency].m_value", curr["path"].ToString());
+            Assert.Equal("500", curr["value"].ToString());
+
+            // 2. Write 99999 -> directly updates live FakeIl2CppKeyedInt.m_value!
+            var (ok, err, _) = engine.WriteValue(curr["id"].ToString(), "99999", useSetter: true);
+            Assert.True(ok, err);
+            Assert.Equal(99999, liveObj.m_params[0].m_value);
+
+            // 3. Affection preset finds [1:Affection].m_value = 40!
+            var affRes = engine.SearchByNameDetailed("", "affection_lust", includeUi: false, hideConfigs: true);
+            var affItems = affRes["items"] as List<object>;
+            Assert.NotNull(affItems);
+            Assert.Single(affItems);
+            var aff = affItems[0] as Dictionary<string, object>;
+            Assert.Contains("[1:Affection].m_value", aff["path"].ToString());
+            Assert.Equal("40", aff["value"].ToString());
         }
     }
 }

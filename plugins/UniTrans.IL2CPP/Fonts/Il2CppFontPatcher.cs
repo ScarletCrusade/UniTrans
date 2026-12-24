@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using UniTrans.Core.Translation;
 
@@ -7,13 +8,14 @@ namespace UniTrans.IL2CPP.Fonts
 {
     /// <summary>
     /// Version-independent IL2CPP dynamic Vietnamese font fallback & UI auto-fit patcher.
-    /// Zero compile-time dependency on game-specific UnityEngine.CoreModule versions.
+    /// Supports Unity 2019 through Unity 6 (6000.x) IL2CPP without console spam.
     /// </summary>
     public sealed class Il2CppFontPatcher
     {
         private readonly Action<string> _log;
         private object _dynamicOsFont;
         private object _dynamicTmpFont;
+        private bool _osFontInitAttempted;
         private bool _tmpInitAttempted;
         private bool _tmpGlobalPatched;
         private readonly HashSet<int> _patchedTmpIds = new HashSet<int>();
@@ -26,30 +28,71 @@ namespace UniTrans.IL2CPP.Fonts
         public object GetOrCreateDynamicOsFont(string preferredName)
         {
             if (_dynamicOsFont != null) return _dynamicOsFont;
+            if (_osFontInitAttempted) return null;
+            _osFontInitAttempted = true;
+
+            var name = string.IsNullOrWhiteSpace(preferredName) ? "Segoe UI" : preferredName;
+            var fontType = Il2CppTypeLookup.Find("UnityEngine.Font");
+            if (fontType == null) return null;
+
+            string lastErr = null;
+
+            // 1. Standard Unity Font.CreateDynamicFontFromOSFont(string, int)
             try
             {
-                var fontType = Il2CppTypeLookup.Find("UnityEngine.Font");
-                if (fontType == null) return null;
-
                 var method = fontType.GetMethod("CreateDynamicFontFromOSFont",
                     BindingFlags.Public | BindingFlags.Static,
                     null,
                     new[] { typeof(string), typeof(int) },
                     null);
-
                 if (method != null)
                 {
-                    var name = string.IsNullOrWhiteSpace(preferredName) ? "Segoe UI" : preferredName;
-                    _dynamicOsFont = method.Invoke(null, new object[] { name, 28 });
-                    Il2CppUnityHelper.MarkDontDestroyOnLoad(_dynamicOsFont);
-                    _log?.Invoke($"[IL2CPP Font] Created dynamic Vietnamese OS Font ({name}).");
+                    var created = method.Invoke(null, new object[] { name, 28 });
+                    if (Il2CppUnityHelper.IsUnityObjectAlive(created))
+                    {
+                        _dynamicOsFont = created;
+                        Il2CppUnityHelper.MarkDontDestroyOnLoad(_dynamicOsFont);
+                        _log?.Invoke($"[IL2CPP Font] Created dynamic Vietnamese OS Font ({name}).");
+                        return _dynamicOsFont;
+                    }
                 }
             }
             catch (Exception ex)
             {
-                _log?.Invoke($"[IL2CPP Font] OS font creation warning: {ex.Message}");
+                lastErr = (ex.InnerException ?? ex).Message;
             }
-            return _dynamicOsFont;
+
+            // 2. Fallback: Unity Font.CreateDynamicFontFromOSFont(Il2CppStringArray, int)
+            try
+            {
+                var il2StrArrType = typeof(Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStringArray);
+                var arrMethod = fontType.GetMethod("CreateDynamicFontFromOSFont",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    new[] { il2StrArrType, typeof(int) },
+                    null);
+                if (arrMethod != null)
+                {
+                    var namesArr = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStringArray(new[] { name, "Segoe UI", "Arial" });
+                    var created = arrMethod.Invoke(null, new object[] { namesArr, 28 });
+                    if (Il2CppUnityHelper.IsUnityObjectAlive(created))
+                    {
+                        _dynamicOsFont = created;
+                        Il2CppUnityHelper.MarkDontDestroyOnLoad(_dynamicOsFont);
+                        _log?.Invoke($"[IL2CPP Font] Created dynamic Vietnamese OS Font via array ({name}).");
+                        return _dynamicOsFont;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                lastErr = (ex.InnerException ?? ex).Message;
+            }
+
+            if (!string.IsNullOrEmpty(lastErr))
+                _log?.Invoke($"[IL2CPP Font] Dynamic OS Font unavailable on this Unity build (using game's built-in font): {lastErr}");
+
+            return null;
         }
 
         public void PatchUguiText(object comp, string translatedText, Il2CppRuntimeConfig cfg)
@@ -70,7 +113,8 @@ namespace UniTrans.IL2CPP.Fonts
                     }
                 }
 
-                if (cfg.AutoResizeUi)
+                // Do NOT force resizeTextForBestFit on Utage UguiNovelText (it manages its own custom novel mesh!)
+                if (cfg.AutoResizeUi && t.Name.IndexOf("NovelText", StringComparison.OrdinalIgnoreCase) < 0)
                 {
                     var bestFit = t.GetProperty("resizeTextForBestFit", BindingFlags.Public | BindingFlags.Instance);
                     var fontSizeProp = t.GetProperty("fontSize", BindingFlags.Public | BindingFlags.Instance);
@@ -174,26 +218,89 @@ namespace UniTrans.IL2CPP.Fonts
 
             var tmpFontType = Il2CppTypeLookup.Find("TMPro.TMP_FontAsset");
             var fontType = Il2CppTypeLookup.Find("UnityEngine.Font");
-            if (tmpFontType == null || fontType == null) return null;
+            if (tmpFontType == null) return null;
 
-            var osFont = GetOrCreateDynamicOsFont(preferredFontName);
-            if (osFont == null) return null;
+            var name = string.IsNullOrWhiteSpace(preferredFontName) ? "Segoe UI" : preferredFontName;
 
+            // 1. Unity 6 / TMP 3.2+ direct OS Font Family API: CreateFontAsset(familyName, styleName, pointSize)
             try
             {
-                var create = tmpFontType.GetMethod("CreateFontAsset", BindingFlags.Public | BindingFlags.Static, null, new[] { fontType }, null);
-                if (create != null)
+                var createOs = tmpFontType.GetMethod("CreateFontAsset",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    new[] { typeof(string), typeof(string), typeof(int) },
+                    null);
+                if (createOs != null)
                 {
-                    _dynamicTmpFont = create.Invoke(null, new[] { osFont });
-                    Il2CppUnityHelper.MarkDontDestroyOnLoad(_dynamicTmpFont);
-                    _log?.Invoke("[IL2CPP Font] Created dynamic Vietnamese TMP_FontAsset.");
+                    var created = createOs.Invoke(null, new object[] { name, "Regular", 90 });
+                    if (Il2CppUnityHelper.IsUnityObjectAlive(created))
+                    {
+                        _dynamicTmpFont = created;
+                        Il2CppUnityHelper.MarkDontDestroyOnLoad(_dynamicTmpFont);
+                        _log?.Invoke($"[IL2CPP Font] Created dynamic Vietnamese TMP_FontAsset from OS family ({name}).");
+                        return _dynamicTmpFont;
+                    }
                 }
             }
-            catch (Exception ex)
+            catch { }
+
+            // 2. Classic Unity TMP API: CreateFontAsset(UnityEngine.Font)
+            if (fontType != null)
             {
-                _log?.Invoke($"[IL2CPP Font] CreateFontAsset warning: {ex.Message}");
+                var osFont = GetOrCreateDynamicOsFont(name);
+                if (osFont != null)
+                {
+                    try
+                    {
+                        var create = tmpFontType.GetMethod("CreateFontAsset",
+                            BindingFlags.Public | BindingFlags.Static,
+                            null,
+                            new[] { fontType },
+                            null);
+                        if (create != null)
+                        {
+                            var created = create.Invoke(null, new[] { osFont });
+                            if (Il2CppUnityHelper.IsUnityObjectAlive(created))
+                            {
+                                _dynamicTmpFont = created;
+                                Il2CppUnityHelper.MarkDontDestroyOnLoad(_dynamicTmpFont);
+                                _log?.Invoke("[IL2CPP Font] Created dynamic Vietnamese TMP_FontAsset.");
+                                return _dynamicTmpFont;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _log?.Invoke($"[IL2CPP Font] CreateFontAsset note: {(ex.InnerException ?? ex).Message}");
+                    }
+                }
             }
+
             return _dynamicTmpFont;
+        }
+
+        private static string ResolveWindowsFontPath(string fontName)
+        {
+            var winFonts = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts");
+            if (!Directory.Exists(winFonts)) return null;
+
+            var lower = (fontName ?? string.Empty).ToLowerInvariant();
+            var candidates = new List<string>();
+            if (lower.Contains("segoe")) candidates.Add("segoeui.ttf");
+            else if (lower.Contains("arial")) candidates.Add("arial.ttf");
+            else if (lower.Contains("tahoma")) candidates.Add("tahoma.ttf");
+            else if (lower.Contains("roboto")) candidates.Add("Roboto-Regular.ttf");
+
+            candidates.Add("segoeui.ttf");
+            candidates.Add("arial.ttf");
+            candidates.Add("tahoma.ttf");
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var full = Path.Combine(winFonts, candidates[i]);
+                if (File.Exists(full)) return full;
+            }
+            return null;
         }
 
         private static void TryAddToIl2CppListProperty(object owner, string propName, object item)

@@ -46,7 +46,7 @@ namespace UniTrans.IL2CPP
             Cache.SetCacheFile(RuntimeConfig.LocalCachePath);
 
             FontPatcher = new Il2CppFontPatcher(msg => Log.LogInfo(msg));
-            Inspector = new ManagedInspectorEngine(new Il2CppRuntimeBridge());
+            Inspector = new ManagedInspectorEngine(new Il2CppRuntimeBridge(msg => Log.LogInfo(msg)));
 
             Ipc = new IpcClient(
                 RuntimeConfig.IpcHost,
@@ -68,7 +68,7 @@ namespace UniTrans.IL2CPP
 
             Ipc.Start();
 
-            Log.LogInfo($"UniTrans Studio IL2CPP v1.2.2 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
+            Log.LogInfo($"UniTrans Studio IL2CPP v1.2.3 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
         }
 
         private void EnsureRunInBackground(Harmony harmony)
@@ -123,10 +123,19 @@ namespace UniTrans.IL2CPP
             }
 
             var appType = Il2CppUnityHelper.ApplicationType;
-            var callBeforeRender = appType?.GetMethod("CallBeforeRender", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            var callBeforeRender = appType?.GetMethod("CallBeforeRender", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                                   ?? appType?.GetMethod("InvokeOnBeforeRender", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
             if (callBeforeRender != null)
             {
                 try { harmony.Patch(callBeforeRender, postfix: tickMethod); hooked++; }
+                catch { }
+            }
+
+            var rpmType = Il2CppTypeLookup.Find("UnityEngine.Rendering.RenderPipelineManager");
+            var doRenderLoop = rpmType?.GetMethod("DoRenderLoop_Internal", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (doRenderLoop != null)
+            {
+                try { harmony.Patch(doRenderLoop, postfix: tickMethod); hooked++; }
                 catch { }
             }
 
@@ -135,6 +144,15 @@ namespace UniTrans.IL2CPP
             if (firePreRender != null)
             {
                 try { harmony.Patch(firePreRender, postfix: tickMethod); hooked++; }
+                catch { }
+            }
+
+            // Fallback: UnityEngine.UnitySynchronizationContext.Exec runs every single frame on Unity main thread!
+            var syncCtxType = Il2CppTypeLookup.Find("UnityEngine.UnitySynchronizationContext");
+            var execMethod = syncCtxType?.GetMethod("Exec", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (execMethod != null)
+            {
+                try { harmony.Patch(execMethod, postfix: tickMethod); hooked++; }
                 catch { }
             }
 
@@ -357,24 +375,31 @@ namespace UniTrans.IL2CPP
                     break;
                 case "stat_search":
                 {
+                    var query = msg.GetString("query", "");
+                    var preset = msg.GetString("preset", "");
+                    Log.LogInfo($"[IL2CPP StatScanner] BEGIN search(q='{query}', preset='{preset}')");
                     var res = Inspector.SearchByNameDetailed(
-                        msg.GetString("query", ""),
-                        msg.GetString("preset", ""),
+                        query,
+                        preset,
                         msg.GetBool("includeUi", false),
                         msg.GetBool("hideConfigs", true),
                         msg.GetInt("maxResults", 150));
+                    Log.LogInfo($"[IL2CPP StatScanner] END search(q='{query}', preset='{preset}') -> {res.GetInt("returned")}/{res.GetInt("totalMatches")} in {res.GetInt("elapsedMs")}ms ({res.GetInt("scannedNodes")} nodes)");
                     Ipc.SendResponse(reqId, true, res);
                     break;
                 }
                 case "stat_scan_first":
                 {
+                    var mode = msg.GetString("mode", "exact");
+                    var val = msg.GetString("value", "");
                     var res = Inspector.FirstScan(
-                        msg.GetString("mode", "exact"),
-                        msg.GetString("value", ""),
+                        mode,
+                        val,
                         msg.GetString("valueMax", ""),
                         msg.GetString("valueType", "all"),
                         msg.GetBool("includeUi", false),
                         msg.GetBool("hideConfigs", true));
+                    Log.LogInfo($"[IL2CPP StatScanner] first_scan(mode='{mode}', val='{val}') -> {res.GetInt("totalMatches")} matches in {res.GetInt("elapsedMs")}ms ({res.GetInt("scannedNodes")} nodes)");
                     Ipc.SendResponse(reqId, true, res);
                     break;
                 }

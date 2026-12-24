@@ -23,7 +23,8 @@ namespace UniTrans.Core.Inspector
                 "hp", "mp", "sp", "ep", "exp", "level", "lv", "atk", "def", "str", "agi", "vit",
                 "dex", "luk", "int", "stamina", "energy", "ap", "bp", "tp", "point", "pt", "score",
                 "skill", "status", "param", "power", "maxhp", "maxmp", "fatigue", "stress", "charm",
-                "physique", "intelligence", "virtue", "体力", "気力", "経験値", "レベル", "攻撃", "防御"
+                "physique", "intelligence", "virtue", "actionpoint", "action",
+                "体力", "気力", "経験値", "レベル", "攻撃", "防御"
             },
             ["affection_lust"] = new[]
             {
@@ -134,8 +135,8 @@ namespace UniTrans.Core.Inspector
                 lower.Contains("userdata") || lower.Contains("gamedata") || lower.Contains("wallet") ||
                 lower.Contains("inventory") || lower.Contains("bag") || lower.Contains("status") ||
                 lower.Contains("statmgr") || lower.Contains("attributemgr") || lower.Contains("goldenfinger") ||
-                lower.Contains("chara") || lower.Contains("hero") || lower.Contains("archive") ||
-                lower.Contains("profile") || lower.Contains("progress"))
+                lower.Contains("gallery") || lower.Contains("chara") || lower.Contains("hero") ||
+                lower.Contains("archive") || lower.Contains("profile") || lower.Contains("progress"))
             {
                 return 0;
             }
@@ -198,8 +199,10 @@ namespace UniTrans.Core.Inspector
         }
 
         /// <summary>
-        /// Extracts the leaf identifier (last field/property or dictionary key) for precise preset matching.
-        /// E.g. "HappyGame.SaveMgr.data.m_firstData.goodsCount[coin]" -> "coin"
+        /// Extracts the meaningful leaf identifier (last field/property, dictionary key, or [index:Label]
+        /// for generic value-holder leaves like KeyedObject.m_value / Value / Amount).
+        /// E.g. "PlayerDataObject.m_cache.m_parameters.m_values[0:currency].m_value" -> "currency"
+        ///      "HappyGame.SaveMgr.data.m_firstData.goodsCount[coin]" -> "coin"
         ///      "Global.Global.m_unlockAllCG" -> "m_unlockAllCG"
         /// </summary>
         public static string ExtractLeafName(string path)
@@ -211,14 +214,53 @@ namespace UniTrans.Core.Inspector
                 if (open >= 0 && open < path.Length - 2)
                 {
                     var key = path.Substring(open + 1, path.Length - open - 2);
-                    // For numeric list indices like items[0], use the preceding field name ("items")
+                    int colon = key.IndexOf(':');
+                    if (colon >= 0 && colon < key.Length - 1)
+                        return key.Substring(colon + 1);
                     if (!int.TryParse(key, out _))
                         return key;
                     path = path.Substring(0, open);
                 }
             }
             int dot = path.LastIndexOf('.');
-            return dot >= 0 && dot < path.Length - 1 ? path.Substring(dot + 1) : path;
+            string leaf = dot >= 0 && dot < path.Length - 1 ? path.Substring(dot + 1) : path;
+
+            // If leaf is a generic container value ("m_value", "value", "amount", "val", "count"),
+            // check if the immediate parent is a labeled list item like "...[0:currency].m_value" -> return "currency"!
+            if (dot > 0 && IsGenericValueFieldName(leaf))
+            {
+                var parent = path.Substring(0, dot);
+                if (parent.EndsWith("]", StringComparison.Ordinal))
+                {
+                    int open = parent.LastIndexOf('[');
+                    if (open >= 0 && open < parent.Length - 2)
+                    {
+                        var key = parent.Substring(open + 1, parent.Length - open - 2);
+                        int colon = key.IndexOf(':');
+                        if (colon >= 0 && colon < key.Length - 1)
+                            return key.Substring(colon + 1);
+                        if (!int.TryParse(key, out _))
+                            return key;
+                    }
+                }
+            }
+
+            return leaf;
+        }
+
+        private static bool IsGenericValueFieldName(string name)
+        {
+            var l = (name ?? string.Empty).ToLowerInvariant();
+            return l == "value" || l == "m_value" || l == "_value" || l == "val" ||
+                   l == "amount" || l == "m_amount" || l == "count" || l == "m_count" || l == "num";
+        }
+
+        private static bool IsIdentityMetadataFieldName(string name)
+        {
+            var l = (name ?? string.Empty).ToLowerInvariant();
+            return l == "key" || l == "m_key" || l == "_key" ||
+                   l == "id" || l == "m_id" || l == "_id" ||
+                   l == "guid" || l == "m_guid" || l == "name" || l == "m_name";
         }
 
         /// <summary>
@@ -336,8 +378,9 @@ namespace UniTrans.Core.Inspector
                     }
                 }
 
-                // Fallback: also allow matching the immediate parent field name for non-dictionary fields (e.g. PlayerWallet.amount)
-                if (!hit && !fullPath.EndsWith("]", StringComparison.Ordinal))
+                // Fallback: also allow matching the immediate parent field name for non-dictionary fields (e.g. PlayerWallet.amount),
+                // but NEVER let a labeled list item's key/id/name metadata string (e.g. [0:currency].m_key) inherit its parent's label!
+                if (!hit && !fullPath.EndsWith("]", StringComparison.Ordinal) && !IsIdentityMetadataFieldName(leaf))
                 {
                     var fullTokens = TokenizeIdentifier(fullPath);
                     for (int i = 0; i < keywords.Length; i++)

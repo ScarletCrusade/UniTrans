@@ -40,6 +40,7 @@ namespace UniTrans.Mono.Hooks
         private Type _uguiTextType;
         private Type _tmpTextType;
         private Type _uiElementTextType;
+        private PropertyInfo _utageGenNovelTextProp;
 
         public int HookedComponentCount => _tracked.Count;
         public int TranslatedAppliedCount { get; private set; }
@@ -132,7 +133,39 @@ namespace UniTrans.Mono.Hooks
                 catch { }
             }
 
-            // 4. Unity UI Toolkit (Unity 2021+ TextElement)
+            // 4. Utage VN Engine LengthOfView scaler (prevents dialogue cutoff on longer translations!)
+            var utageNovelType = VietnameseFontPatcher.FindTypeAcrossAssemblies("Utage.UguiNovelText");
+            if (utageNovelType != null)
+            {
+                var setLen = utageNovelType.GetProperty("LengthOfView", BindingFlags.Public | BindingFlags.Instance)?.GetSetMethod();
+                if (setLen != null)
+                {
+                    try
+                    {
+                        harmony.Patch(setLen, prefix: new HarmonyMethod(typeof(MonoTextHooks), nameof(Prefix_UtageLengthOfView)));
+                        _log?.Invoke("[Hooks] Patched Utage.UguiNovelText.LengthOfView scaler");
+                    }
+                    catch { }
+                }
+            }
+            var utageGenType = VietnameseFontPatcher.FindTypeAcrossAssemblies("Utage.UguiNovelTextGenerator");
+            if (utageGenType != null)
+            {
+                _utageGenNovelTextProp = utageGenType.GetProperty("NovelText", BindingFlags.Public | BindingFlags.Instance)
+                                         ?? utageGenType.GetProperty("novelText", BindingFlags.Public | BindingFlags.Instance);
+                var setLen = utageGenType.GetProperty("LengthOfView", BindingFlags.Public | BindingFlags.Instance)?.GetSetMethod();
+                if (setLen != null)
+                {
+                    try
+                    {
+                        harmony.Patch(setLen, prefix: new HarmonyMethod(typeof(MonoTextHooks), nameof(Prefix_UtageGeneratorLengthOfView)));
+                        _log?.Invoke("[Hooks] Patched Utage.UguiNovelTextGenerator.LengthOfView scaler");
+                    }
+                    catch { }
+                }
+            }
+
+            // 5. Unity UI Toolkit (Unity 2021+ TextElement)
             _uiElementTextType = VietnameseFontPatcher.FindTypeAcrossAssemblies("UnityEngine.UIElements.TextElement");
             if (_uiElementTextType != null)
             {
@@ -178,12 +211,35 @@ namespace UniTrans.Mono.Hooks
 
         private static void Prefix_TmpMaxVisibleChars(object __instance, ref int value)
         {
+            ScaleVisibleCharLimit(__instance, ref value);
+        }
+
+        private static void Prefix_UtageLengthOfView(object __instance, ref int value)
+        {
+            ScaleVisibleCharLimit(__instance, ref value);
+        }
+
+        private static void Prefix_UtageGeneratorLengthOfView(object __instance, ref int value)
+        {
             var self = Instance;
-            if (self == null || !self._config.TranslationEnabled || __instance == null)
+            if (self == null || self._utageGenNovelTextProp == null || __instance == null || value <= 0 || value >= 9999)
+                return;
+            try
+            {
+                var novelText = self._utageGenNovelTextProp.GetValue(__instance, null);
+                if (novelText != null) ScaleVisibleCharLimit(novelText, ref value);
+            }
+            catch { }
+        }
+
+        private static void ScaleVisibleCharLimit(object targetObj, ref int value)
+        {
+            var self = Instance;
+            if (self == null || self._isApplyingInternally || !self._config.TranslationEnabled || targetObj == null)
                 return;
 
             if (value <= 0 || value >= 9999) return;
-            if (!(__instance is Component comp)) return;
+            if (!(targetObj is Component comp)) return;
 
             if (self._tracked.TryGetValue(comp.GetInstanceID(), out var entry) &&
                 !string.IsNullOrEmpty(entry.OriginalText) &&
@@ -194,7 +250,7 @@ namespace UniTrans.Mono.Hooks
                 if (transLen > origLen)
                 {
                     if (value >= origLen)
-                        value = transLen + 16;
+                        value = transLen + 32;
                     else
                         value = (int)Math.Ceiling(value * ((double)transLen / origLen));
                 }
@@ -424,6 +480,8 @@ namespace UniTrans.Mono.Hooks
                     ApplyFontAndLayout(comp, entry.ComponentKind, textValue);
                 entry.LastAppliedText = textValue;
                 entry.TextProperty.SetValue(comp, textValue, null);
+                if (patchFont)
+                    ExpandVisibleCharLimitIfClipped(comp, entry.ComponentKind, textValue);
             }
             catch
             {
@@ -433,6 +491,26 @@ namespace UniTrans.Mono.Hooks
             {
                 _isApplyingInternally = false;
             }
+        }
+
+        private static void ExpandVisibleCharLimitIfClipped(Component comp, string kind, string translated)
+        {
+            if (comp == null || string.IsNullOrEmpty(translated)) return;
+            int transLen = RichTextProcessor.StripAllTags(translated).Length;
+            if (transLen <= 0) return;
+            try
+            {
+                var propName = kind == "TMP" ? "maxVisibleCharacters" : (kind == "uGUI" ? "LengthOfView" : null);
+                if (propName == null) return;
+                var p = comp.GetType().GetProperty(propName, BindingFlags.Public | BindingFlags.Instance);
+                if (p != null && p.CanRead && p.CanWrite)
+                {
+                    int cur = Convert.ToInt32(p.GetValue(comp, null));
+                    if (cur > 0 && cur < transLen)
+                        p.SetValue(comp, transLen + 32, null);
+                }
+            }
+            catch { }
         }
 
         private void ApplyFontAndLayout(Component comp, string kind, string translatedText)

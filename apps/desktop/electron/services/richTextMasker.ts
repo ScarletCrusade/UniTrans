@@ -12,7 +12,7 @@ const RUBY_ATTR_REGEX = /<ruby=[^>]+>([\s\S]*?)<\/ruby>/gi;
 const RUBY_RT_REGEX = /<ruby>([\s\S]*?)<rt>[\s\S]*?<\/rt><\/ruby>/gi;
 
 const PLACEHOLDER_REGEX =
-  /(\{\d+(?::[^}]*)?\}|%[-+#0 ]*\d*(?:\.\d+)?[hlL]?[diuoxXfFeEgGaAcspn%]|\\[nrt])/g;
+  /(\{\d+(?::[^}]*)?\}|(?<!\d)%[-+#0]*\d*(?:\.\d+)?(?:[diuoxXfFeEgGcs]|%)(?![A-Za-z])|\\[nrt])/g;
 
 const OUTER_TAG_REGEX =
   /^(<(?<openName>color|size|b|i|align|font|style)(?:=[^>]*)?>)([\s\S]*)(<\/(?<closeName>color|size|b|i|align|font|style)>)$/i;
