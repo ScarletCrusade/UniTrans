@@ -103,13 +103,20 @@ export class TranslationHub {
   // =========================================================================
   // 1. GOOGLE TRANSLATE FREE (No API Key — True Multi-Batch POST + Fast Fallback)
   // =========================================================================
+  private mapGoogleLang(lang: string): string {
+    const norm = (lang || 'auto').trim().toLowerCase();
+    if (norm === 'zh') return 'zh-CN';
+    if (norm === 'zh-tw' || norm === 'zh-hant') return 'zh-TW';
+    return norm;
+  }
+
   private async translateWithGoogleFree(
     items: BatchItemInput[],
     settings: AppSettings,
     glossary: GlossaryRule[]
   ): Promise<BatchItemOutput[]> {
-    const sl = settings.sourceLang || 'ja';
-    const tl = settings.targetLang || 'vi';
+    const sl = this.mapGoogleLang(settings.sourceLang || 'ja');
+    const tl = this.mapGoogleLang(settings.targetLang || 'vi');
 
     const prepped = items.map((item) => ({
       item,
@@ -219,14 +226,22 @@ export class TranslationHub {
     return token;
   }
 
+  private mapBingLang(lang: string): string {
+    const norm = (lang || '').trim().toLowerCase();
+    if (norm === 'zh' || norm === 'zh-cn') return 'zh-Hans';
+    if (norm === 'zh-tw' || norm === 'zh-hant') return 'zh-Hant';
+    return norm;
+  }
+
   private async translateWithBingFree(
     items: BatchItemInput[],
     settings: AppSettings,
     glossary: GlossaryRule[]
   ): Promise<BatchItemOutput[]> {
     const token = await this.getBingToken();
-    const fromParam = settings.sourceLang && settings.sourceLang !== 'auto' ? `&from=${encodeURIComponent(settings.sourceLang)}` : '';
-    const to = settings.targetLang || 'vi';
+    const fromCode = settings.sourceLang && settings.sourceLang !== 'auto' ? this.mapBingLang(settings.sourceLang) : '';
+    const fromParam = fromCode ? `&from=${encodeURIComponent(fromCode)}` : '';
+    const to = this.mapBingLang(settings.targetLang || 'vi');
 
     const preppedList = items.map((it) => applyPreGlossary(it.masked, glossary));
     const body = preppedList.map((p) => ({ Text: p.text }));

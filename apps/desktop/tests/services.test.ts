@@ -15,6 +15,7 @@ import {
   TranslationHub,
 } from '../electron/services/translationHub';
 import { DICTIONARIES } from '../src/i18n/translations';
+import { ensureUnmaskedRichText, maskRichText, unmaskRichText } from '../electron/services/richTextMasker';
 import {
   computeUnityPlayerPrefsHash,
   SaveInspectorService,
@@ -135,6 +136,59 @@ describe('Translation Hub Helpers (Glossary, LLM JSON Parser, MTool Import/Expor
     expect(parseGoogleMultiBatchResponse(['only one'], 3)).toBeNull();
   });
 
+  it('unmasks [[T0]]/[[T1]] rich-text tags and auto-heals legacy translations.json', () => {
+    const orig = '<color=#7bdb3b>ビーチ</color>にうつ伏せの男が、ゆっくりと目を開ける...';
+    const mask = maskRichText(orig);
+    expect(mask.inlineTokens).toEqual(['<color=#7bdb3b>', '</color>']);
+
+    const translatedMasked = '[[T0]]Một người đàn ông nằm úp mặt trên bãi biển [[T1]] từ từ mở mắt...';
+    const restored = unmaskRichText(mask, translatedMasked);
+    expect(restored).not.toContain('[[T0]]');
+    expect(restored).not.toContain('[[T1]]');
+    expect(restored).toContain('<color=#7bdb3b>');
+    expect(restored).toContain('</color>');
+
+    // Verify ProfileStore auto-heals corrupted cache on load AND separates caches by targetLang
+    const dataDir = makeTempDir('unitrans-heal-');
+    const store = new ProfileStore(dataDir);
+    const profDir = store.getGameProfileDir('g1');
+    fs.writeFileSync(
+      path.join(profDir, 'translations.json'),
+      JSON.stringify({
+        [orig]: {
+          original: orig,
+          translated: translatedMasked,
+          componentType: 'TMP',
+          sceneName: 'Scene_OldBeach',
+          manual: false,
+          updatedAt: new Date().toISOString(),
+        },
+      }),
+      'utf-8'
+    );
+
+    const healedVi = store.getTranslations('g1', 'vi');
+    expect(healedVi[orig].translated).toBe(ensureUnmaskedRichText(orig, translatedMasked));
+    expect(healedVi[orig].translated).not.toContain('[[T0]]');
+
+    // Separate target language 'en' starts clean without returning Vietnamese strings
+    expect(Object.keys(store.getTranslations('g1', 'en')).length).toBe(0);
+    store.upsertTranslation(
+      'g1',
+      {
+        original: orig,
+        translated: '<color=#7bdb3b>A man lying face down on the beach</color> slowly opens his eyes...',
+        componentType: 'TMP',
+        sceneName: 'Scene_OldBeach',
+        manual: false,
+        updatedAt: new Date().toISOString(),
+      },
+      'en'
+    );
+    expect(store.getTranslations('g1', 'en')[orig].translated).toContain('A man lying face down');
+    expect(store.getTranslations('g1', 'vi')[orig].translated).toContain('Một người đàn ông');
+  });
+
   it('has complete 4-language UI dictionaries (en, vi, zh, ja)', () => {
     const baseKeys = Object.keys(DICTIONARIES.en).sort();
     for (const lang of ['vi', 'zh', 'ja'] as const) {
@@ -229,23 +283,34 @@ describe('BridgeServer Loopback TCP NDJSON IPC', () => {
       const status = await connectedPromise;
       expect(status.productName).toBe('TestUnityVN');
 
-      // Respond to stat_write RPC from simulated plugin
+      // Parse NDJSON lines (BridgeServer pushes set_config + reload_translations on connect!)
+      let recvBuf = '';
+      const receivedTypes: string[] = [];
       client.on('data', (chunk) => {
-        const msg = JSON.parse(chunk.toString('utf-8').trim());
-        if (msg.type === 'stat_write') {
-          client.write(
-            JSON.stringify({
-              type: 'response',
-              requestId: msg.requestId,
-              ok: true,
-              data: { id: msg.id, value: msg.value },
-            }) + '\n'
-          );
+        recvBuf += chunk.toString('utf-8');
+        let nl: number;
+        while ((nl = recvBuf.indexOf('\n')) >= 0) {
+          const line = recvBuf.slice(0, nl).trim();
+          recvBuf = recvBuf.slice(nl + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          receivedTypes.push(msg.type);
+          if (msg.type === 'stat_write') {
+            client.write(
+              JSON.stringify({
+                type: 'response',
+                requestId: msg.requestId,
+                ok: true,
+                data: { id: msg.id, value: msg.value },
+              }) + '\n'
+            );
+          }
         }
       });
 
       const rpcRes = await bridge.sendRpc('testgame', { type: 'stat_write', id: 'e_1', value: '99999' });
       expect(rpcRes.value).toBe('99999');
+      expect(receivedTypes).toContain('stat_write');
     } finally {
       client.destroy();
       bridge.stop();

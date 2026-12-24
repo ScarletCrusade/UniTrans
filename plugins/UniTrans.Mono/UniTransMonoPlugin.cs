@@ -235,7 +235,7 @@ namespace UniTrans.Mono
                                 var translatedMasked = item.GetString("translated", "");
                                 bool isRawFull = item.GetBool("isFullText", false);
                                 string finalText = isRawFull
-                                    ? translatedMasked
+                                    ? RichTextProcessor.EnsureUnmasked(key, translatedMasked)
                                     : _cache.ApplyMaskedResult(key, translatedMasked);
 
                                 if (isRawFull)
@@ -252,10 +252,12 @@ namespace UniTrans.Mono
                 case "reload_translations":
                 {
                     var entries = msg.GetDict("entries");
-                    if (entries != null)
+                    bool clearExisting = msg.GetBool("clearExisting", false);
+                    if (entries != null || clearExisting)
                     {
-                        _cache.BulkLoad(entries);
-                        _textHooks.RefreshAllTrackedDisplay();
+                        _cache.BulkLoad(entries, clearExisting);
+                        _textHooks.RefreshAllTrackedDisplay(clearExisting);
+                        _textHooks.SweepActiveSceneTexts();
                     }
                     if (!string.IsNullOrEmpty(reqId))
                         _ipc.SendResponse(reqId, true, new Dictionary<string, object> { ["cachedCount"] = _cache.CachedCount });
@@ -266,6 +268,7 @@ namespace UniTrans.Mono
                 {
                     _config.ApplyFromDict(msg);
                     _textHooks.RefreshAllTrackedDisplay();
+                    _textHooks.SweepActiveSceneTexts();
                     if (!string.IsNullOrEmpty(reqId))
                         _ipc.SendResponse(reqId, true);
                     break;

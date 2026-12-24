@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Save, Zap, CheckCircle2, XCircle, RefreshCw, Globe, Cpu, Sparkles } from 'lucide-react';
-import { AppSettings, TranslationProviderId, UiLanguage } from '../../shared/types';
-import { I18nKey, UI_LANGUAGE_OPTIONS, useI18n } from '../i18n/translations';
+import { AppSettings, TranslationProviderId } from '../../shared/types';
+import { I18nKey, useI18n } from '../i18n/translations';
 
 interface Props {
   settings: AppSettings;
@@ -30,7 +30,7 @@ const PROVIDER_META: Array<{
 ];
 
 export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNotify }) => {
-  const { t, lang, setLang } = useI18n();
+  const { t, lang } = useI18n();
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; sample?: string; latencyMs: number; error?: string } | null>(null);
@@ -87,26 +87,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">{t('uiLanguageLabel')}</label>
-            <select
-              value={draft.uiLanguage || lang}
-              onChange={(e) => {
-                const nextLang = e.target.value as UiLanguage;
-                setDraft({ ...draft, uiLanguage: nextLang });
-                setLang(nextLang);
-              }}
-              className="input-dark"
-            >
-              {UI_LANGUAGE_OPTIONS.map((opt) => (
-                <option key={opt.code} value={opt.code}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <div>
             <label className="block text-xs text-slate-400 mb-1">{t('sourceLangLabel')}</label>
             <select

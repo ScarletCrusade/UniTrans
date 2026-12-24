@@ -18,6 +18,7 @@ import {
 import { BridgeServer } from './services/bridgeServer';
 import { GameLauncherService } from './services/gameLauncher';
 import { SaveInspectorService } from './services/saveInspector';
+import { maskRichText, unmaskRichText } from './services/richTextMasker';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 
@@ -213,10 +214,14 @@ function registerIpcHandlers(): void {
   );
 
   // === Translations & Glossary ===
-  ipcMain.handle('translations:list', (_ev, gameId: string) => store.getTranslations(gameId));
+  ipcMain.handle('translations:list', (_ev, gameId: string) => {
+    const targetLang = store.getSettings().targetLang || 'vi';
+    return store.getTranslations(gameId, targetLang);
+  });
 
   ipcMain.handle('translations:update', (_ev, gameId: string, original: string, translated: string) => {
-    const existing = store.getTranslations(gameId)[original];
+    const targetLang = store.getSettings().targetLang || 'vi';
+    const existing = store.getTranslations(gameId, targetLang)[original];
     const entry: TranslationEntry = {
       original,
       translated,
@@ -225,8 +230,8 @@ function registerIpcHandlers(): void {
       manual: true,
       updatedAt: new Date().toISOString(),
     };
-    store.upsertTranslation(gameId, entry);
-    bridge.syncManualTranslationEntry(gameId, entry);
+    store.upsertTranslation(gameId, entry, targetLang);
+    bridge.syncManualTranslationEntry(gameId, entry, targetLang);
     // Push live to running Unity game immediately!
     bridge.sendOneWay(gameId, {
       type: 'translation_result',
@@ -237,34 +242,41 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('translations:retranslate-items', async (_ev, gameId: string, originals: string[]) => {
     const settings = store.getSettings();
+    const targetLang = settings.targetLang || 'vi';
     const glossary = store.getGlossary(gameId);
-    const items = originals.map((o) => ({ key: o, original: o, masked: o }));
+    const items = originals.map((o) => {
+      const m = maskRichText(o);
+      return { key: o, original: o, masked: m.maskedCore || o, maskObj: m };
+    });
     const outputs = await translationHub.translateBatch(items, settings, glossary);
-    const db = store.getTranslations(gameId);
+    const db = store.getTranslations(gameId, targetLang);
     const now = new Date().toISOString();
     const pushItems: Array<{ key: string; translated: string; isFullText: boolean }> = [];
 
-    for (const out of outputs) {
+    for (let i = 0; i < outputs.length; i++) {
+      const out = outputs[i];
+      const restored = unmaskRichText(items[i].maskObj, out.translated);
       db[out.key] = {
         original: out.key,
-        translated: out.translated,
+        translated: restored,
         componentType: db[out.key]?.componentType || 'Retranslated',
         sceneName: db[out.key]?.sceneName || '',
         manual: false,
         updatedAt: now,
       };
-      pushItems.push({ key: out.key, translated: out.translated, isFullText: true });
+      pushItems.push({ key: out.key, translated: restored, isFullText: true });
     }
-    store.saveTranslations(gameId, db);
-    bridge.invalidateTranslationCache(gameId);
+    store.saveTranslations(gameId, db, targetLang);
+    bridge.invalidateTranslationCache(gameId, targetLang);
     bridge.sendOneWay(gameId, { type: 'translation_result', items: pushItems });
     return db;
   });
 
   ipcMain.handle('translations:export-mtool', async (_ev, gameId: string) => {
-    const db = store.getTranslations(gameId);
+    const targetLang = store.getSettings().targetLang || 'vi';
+    const db = store.getTranslations(gameId, targetLang);
     const res = await dialog.showSaveDialog({
-      title: 'Xuất file dịch chuẩn MTool (ManualTransFile.json)',
+      title: 'Export MTool Translation File (ManualTransFile.json)',
       defaultPath: 'ManualTransFile.json',
       filters: [{ name: 'JSON Translation File', extensions: ['json'] }],
     });
@@ -274,17 +286,18 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('translations:import-file', async (_ev, gameId: string) => {
+    const targetLang = store.getSettings().targetLang || 'vi';
     const res = await dialog.showOpenDialog({
-      title: 'Nhập file dịch (MTool ManualTransFile.json hoặc XUnity .txt)',
+      title: 'Import Translation File (MTool ManualTransFile.json or XUnity .txt)',
       filters: [{ name: 'Translation Files', extensions: ['json', 'txt'] }],
       properties: ['openFile'],
     });
     if (res.canceled || !res.filePaths[0]) return null;
     const raw = fs.readFileSync(res.filePaths[0], 'utf-8');
     const imported = importExternalTranslations(raw, path.basename(res.filePaths[0]));
-    const db = { ...store.getTranslations(gameId), ...imported };
-    store.saveTranslations(gameId, db);
-    bridge.invalidateTranslationCache(gameId);
+    const db = { ...store.getTranslations(gameId, targetLang), ...imported };
+    store.saveTranslations(gameId, db, targetLang);
+    bridge.invalidateTranslationCache(gameId, targetLang);
 
     const flat: Record<string, string> = {};
     for (const [k, v] of Object.entries(db)) flat[k] = v.translated;
@@ -386,7 +399,21 @@ function registerIpcHandlers(): void {
   // === Global App Settings & Provider Test ===
   ipcMain.handle('settings:get', () => store.getSettings());
   ipcMain.handle('settings:save', (_ev, next: AppSettings) => {
+    const prev = store.getSettings();
     store.saveSettings(next);
+
+    const langChanged = prev.sourceLang !== next.sourceLang || prev.targetLang !== next.targetLang;
+    if (langChanged) {
+      // Sync language config into stored game profiles & push live to running games immediately!
+      const games = store.getGames();
+      for (const g of games) {
+        g.runtimeConfig.sourceLang = next.sourceLang;
+        g.runtimeConfig.targetLang = next.targetLang;
+        g.runtimeConfig.translateNonJapanese = next.sourceLang !== 'ja';
+      }
+      store.saveGames(games);
+      bridge.broadcastSettingsUpdate(next);
+    }
     return next;
   });
 

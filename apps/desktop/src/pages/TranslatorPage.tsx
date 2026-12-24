@@ -16,6 +16,7 @@ import { useI18n } from '../i18n/translations';
 
 interface Props {
   gameId: string;
+  targetLang: string;
   liveStatus?: ConnectedGameStatus;
   liveFeedVersion: number;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
@@ -23,6 +24,7 @@ interface Props {
 
 export const TranslatorPage: React.FC<Props> = ({
   gameId,
+  targetLang,
   liveStatus,
   liveFeedVersion,
   onNotify,
@@ -53,7 +55,7 @@ export const TranslatorPage: React.FC<Props> = ({
 
   useEffect(() => {
     loadAll();
-  }, [gameId, liveFeedVersion]);
+  }, [gameId, targetLang, liveFeedVersion]);
 
   const filteredList = useMemo(() => {
     const q = search.trim().toLowerCase();

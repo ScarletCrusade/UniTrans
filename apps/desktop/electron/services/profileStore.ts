@@ -7,6 +7,7 @@ import {
   TranslationEntry,
   UnityGameProfile,
 } from '../../shared/types';
+import { ensureUnmaskedRichText, hasResidualRichTextTokens } from './richTextMasker';
 
 export const DEFAULT_R18_VN_VI_PROMPT = `Bạn là dịch giả chuyên dịch game Visual Novel / RPG 18+ Nhật Bản sang tiếng Việt tự nhiên, truyền cảm và chính xác ngữ cảnh.
 Quy tắc bắt buộc:
@@ -122,36 +123,59 @@ export class ProfileStore {
     return crypto.createHash('sha1').update(exePath.toLowerCase()).digest('hex').slice(0, 12);
   }
 
-  // --- Translations DB per game ---
-  public getTranslations(gameId: string): Record<string, TranslationEntry> {
-    const file = path.join(this.getGameProfileDir(gameId), 'translations.json');
+  // --- Translations DB per game & target language ---
+  private getTranslationFilePath(gameId: string, targetLang?: string): string {
+    const dir = this.getGameProfileDir(gameId);
+    const lang = (targetLang || 'vi').trim().toLowerCase();
+    // Preserve backward compatibility with existing translations.json for default 'vi'
+    if (lang === 'vi') return path.join(dir, 'translations.json');
+    return path.join(dir, `translations_${lang}.json`);
+  }
+
+  public getFlatCachePath(gameId: string, targetLang?: string): string {
+    const dir = this.getGameProfileDir(gameId);
+    const lang = (targetLang || 'vi').trim().toLowerCase();
+    if (lang === 'vi') return path.join(dir, 'translations_flat_cache.json');
+    return path.join(dir, `translations_flat_cache_${lang}.json`);
+  }
+
+  public getTranslations(gameId: string, targetLang?: string): Record<string, TranslationEntry> {
+    const file = this.getTranslationFilePath(gameId, targetLang);
     if (!fs.existsSync(file)) return {};
     try {
-      return JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, TranslationEntry>;
+      const map = JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, TranslationEntry>;
+      // Auto-heal any legacy entries that had residual [[T0]]/[[T1]] markers
+      let healed = false;
+      for (const [orig, entry] of Object.entries(map)) {
+        if (entry?.translated && hasResidualRichTextTokens(entry.translated)) {
+          entry.translated = ensureUnmaskedRichText(orig, entry.translated);
+          healed = true;
+        }
+      }
+      if (healed) {
+        this.saveTranslations(gameId, map, targetLang);
+      }
+      return map;
     } catch {
       return {};
     }
   }
 
-  public saveTranslations(gameId: string, map: Record<string, TranslationEntry>): void {
-    const dir = this.getGameProfileDir(gameId);
-    fs.writeFileSync(path.join(dir, 'translations.json'), JSON.stringify(map, null, 2), 'utf-8');
+  public saveTranslations(gameId: string, map: Record<string, TranslationEntry>, targetLang?: string): void {
+    const file = this.getTranslationFilePath(gameId, targetLang);
+    fs.writeFileSync(file, JSON.stringify(map, null, 2), 'utf-8');
     // Also write flat cache JSON consumed by Unity runtime plugin for instant offline playback
     const flat: Record<string, string> = {};
     for (const [k, v] of Object.entries(map)) {
       if (v.translated) flat[k] = v.translated;
     }
-    fs.writeFileSync(path.join(dir, 'translations_flat_cache.json'), JSON.stringify(flat), 'utf-8');
+    fs.writeFileSync(this.getFlatCachePath(gameId, targetLang), JSON.stringify(flat), 'utf-8');
   }
 
-  public getFlatCachePath(gameId: string): string {
-    return path.join(this.getGameProfileDir(gameId), 'translations_flat_cache.json');
-  }
-
-  public upsertTranslation(gameId: string, entry: TranslationEntry): void {
-    const map = this.getTranslations(gameId);
+  public upsertTranslation(gameId: string, entry: TranslationEntry, targetLang?: string): void {
+    const map = this.getTranslations(gameId, targetLang);
     map[entry.original] = entry;
-    this.saveTranslations(gameId, map);
+    this.saveTranslations(gameId, map, targetLang);
   }
 
   // --- Glossary per game ---

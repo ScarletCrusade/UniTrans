@@ -1,9 +1,10 @@
 import net from 'net';
 import crypto from 'crypto';
 import { EventEmitter } from 'events';
-import { ConnectedGameStatus, TranslationEntry } from '../../shared/types';
+import { AppSettings, ConnectedGameStatus, TranslationEntry } from '../../shared/types';
 import { ProfileStore } from './profileStore';
 import { TranslationHub } from './translationHub';
+import { ensureUnmaskedRichText, maskRichText, unmaskRichText } from './richTextMasker';
 
 interface PendingRpc {
   resolve: (value: any) => void;
@@ -76,47 +77,91 @@ export class BridgeServer extends EventEmitter {
     }
   }
 
-  public invalidateTranslationCache(gameId: string): void {
-    this.memoryCache.delete(gameId);
+  public invalidateTranslationCache(gameId: string, targetLang?: string): void {
+    if (targetLang) {
+      this.memoryCache.delete(this.cacheKey(gameId, targetLang));
+      return;
+    }
+    for (const k of Array.from(this.memoryCache.keys())) {
+      if (k.startsWith(`${gameId}::`)) this.memoryCache.delete(k);
+    }
   }
 
-  public syncManualTranslationEntry(gameId: string, entry: TranslationEntry): void {
-    const db = this.getCachedDb(gameId);
+  public syncManualTranslationEntry(gameId: string, entry: TranslationEntry, targetLang?: string): void {
+    const lang = targetLang || this.store.getSettings().targetLang || 'vi';
+    const db = this.getCachedDb(gameId, lang);
     db[entry.original] = entry;
   }
 
-  private getCachedDb(gameId: string): Record<string, TranslationEntry> {
-    let db = this.memoryCache.get(gameId);
+  /**
+   * Live-pushes updated sourceLang/targetLang & matching language cache to all connected Unity games
+   * so switching languages takes effect immediately without restarting the game.
+   */
+  public broadcastSettingsUpdate(settings: AppSettings): void {
+    const targetLang = settings.targetLang || 'vi';
+    const sourceLang = settings.sourceLang || 'ja';
+    const translateNonJapanese = sourceLang !== 'ja';
+
+    for (const gameId of this.sessions.keys()) {
+      this.sendOneWay(gameId, {
+        type: 'set_config',
+        sourceLang,
+        targetLang,
+        translateNonJapanese,
+      });
+
+      const savedMap = this.getCachedDb(gameId, targetLang);
+      const flat: Record<string, string> = {};
+      for (const [orig, entry] of Object.entries(savedMap)) {
+        if (entry.translated) flat[orig] = entry.translated;
+      }
+      this.sendOneWay(gameId, {
+        type: 'reload_translations',
+        clearExisting: true,
+        entries: flat,
+      });
+    }
+  }
+
+  private cacheKey(gameId: string, targetLang: string): string {
+    return `${gameId}::${(targetLang || 'vi').toLowerCase()}`;
+  }
+
+  private getCachedDb(gameId: string, targetLang: string): Record<string, TranslationEntry> {
+    const key = this.cacheKey(gameId, targetLang);
+    let db = this.memoryCache.get(key);
     if (!db) {
-      db = this.store.getTranslations(gameId);
-      this.memoryCache.set(gameId, db);
+      db = this.store.getTranslations(gameId, targetLang);
+      this.memoryCache.set(key, db);
     }
     return db;
   }
 
-  private scheduleDiskFlush(gameId: string): void {
-    if (this.flushTimers.has(gameId)) return;
+  private scheduleDiskFlush(gameId: string, targetLang: string): void {
+    const key = this.cacheKey(gameId, targetLang);
+    if (this.flushTimers.has(key)) return;
     const timer = setTimeout(() => {
-      this.flushTimers.delete(gameId);
-      const db = this.memoryCache.get(gameId);
+      this.flushTimers.delete(key);
+      const db = this.memoryCache.get(key);
       if (db) {
         try {
-          this.store.saveTranslations(gameId, db);
+          this.store.saveTranslations(gameId, db, targetLang);
         } catch {
           // ignore best-effort background write error
         }
       }
     }, 1000);
-    this.flushTimers.set(gameId, timer);
+    this.flushTimers.set(key, timer);
   }
 
   private flushAllPendingWrites(): void {
-    for (const [gameId, timer] of this.flushTimers.entries()) {
+    for (const [key, timer] of this.flushTimers.entries()) {
       clearTimeout(timer);
-      const db = this.memoryCache.get(gameId);
+      const db = this.memoryCache.get(key);
       if (db) {
+        const [gameId, targetLang] = key.split('::');
         try {
-          this.store.saveTranslations(gameId, db);
+          this.store.saveTranslations(gameId, db, targetLang);
         } catch {
           // ignore
         }
@@ -245,15 +290,24 @@ export class BridgeServer extends EventEmitter {
       this.store.saveGames(games);
     }
 
-    // Push saved translation dictionary to the live game immediately
-    const savedMap = this.store.getTranslations(gameId);
+    // Sync current global language config immediately on connect
+    const settings = this.store.getSettings();
+    const targetLang = settings.targetLang || 'vi';
+    const sourceLang = settings.sourceLang || 'ja';
+    this.sendOneWay(gameId, {
+      type: 'set_config',
+      sourceLang,
+      targetLang,
+      translateNonJapanese: sourceLang !== 'ja',
+    });
+
+    // Push saved translation dictionary for active targetLang to the live game immediately
+    const savedMap = this.getCachedDb(gameId, targetLang);
     const flat: Record<string, string> = {};
     for (const [orig, entry] of Object.entries(savedMap)) {
       if (entry.translated) flat[orig] = entry.translated;
     }
-    if (Object.keys(flat).length > 0) {
-      this.sendOneWay(gameId, { type: 'reload_translations', entries: flat });
-    }
+    this.sendOneWay(gameId, { type: 'reload_translations', clearExisting: true, entries: flat });
   }
 
   private handleMessage(gameId: string, msg: Record<string, any>): void {
@@ -311,29 +365,42 @@ export class BridgeServer extends EventEmitter {
     if (!Array.isArray(rawItems) || rawItems.length === 0) return;
 
     const settings = this.store.getSettings();
+    const targetLang = settings.targetLang || 'vi';
     const glossary = this.store.getGlossary(gameId);
-    const saved = this.getCachedDb(gameId);
+    const saved = this.getCachedDb(gameId, targetLang);
+    const flightKey = this.cacheKey(gameId, targetLang);
 
-    let activeSet = this.inFlightKeys.get(gameId);
+    let activeSet = this.inFlightKeys.get(flightKey);
     if (!activeSet) {
       activeSet = new Set<string>();
-      this.inFlightKeys.set(gameId, activeSet);
+      this.inFlightKeys.set(flightKey, activeSet);
     }
 
     const immediateResults: Array<{ key: string; translated: string; isFullText: boolean }> = [];
-    const toTranslate: Array<{ key: string; original: string; masked: string; componentType: string; sceneName: string }> = [];
+    const toTranslate: Array<{
+      key: string;
+      original: string;
+      masked: string;
+      maskObj: ReturnType<typeof maskRichText>;
+      componentType: string;
+      sceneName: string;
+    }> = [];
 
     for (const item of rawItems) {
       const key = String(item.key || item.original || '');
       if (!key) continue;
       if (saved[key]?.translated) {
-        immediateResults.push({ key, translated: saved[key].translated, isFullText: true });
+        const cleanCached = ensureUnmaskedRichText(key, saved[key].translated);
+        immediateResults.push({ key, translated: cleanCached, isFullText: true });
       } else if (!activeSet.has(key)) {
         activeSet.add(key);
+        const orig = String(item.original || key);
+        const maskObj = maskRichText(orig);
         toTranslate.push({
           key,
-          original: String(item.original || key),
-          masked: String(item.masked || key),
+          original: orig,
+          masked: maskObj.maskedCore || String(item.masked || orig),
+          maskObj,
           componentType: String(item.componentType || 'Text'),
           sceneName: String(item.sceneName || ''),
         });
@@ -346,8 +413,6 @@ export class BridgeServer extends EventEmitter {
 
     if (toTranslate.length === 0) return;
 
-    // Split by user-configured batch size (up to 50) and run up to 3 chunks concurrently,
-    // streaming every completed chunk immediately back to the Unity game!
     const chunkSize = Math.max(1, Math.min(50, settings.batchSize || 20));
     const chunks: Array<typeof toTranslate> = [];
     for (let i = 0; i < toTranslate.length; i += chunkSize) {
@@ -359,17 +424,20 @@ export class BridgeServer extends EventEmitter {
         const outputs = await this.translationHub.translateBatch(chunk, settings, glossary);
         const now = new Date().toISOString();
         const outbound: Array<{ key: string; translated: string; isFullText: boolean }> = [];
-        const currentDb = this.getCachedDb(gameId);
+        const currentDb = this.getCachedDb(gameId, targetLang);
 
         for (let j = 0; j < outputs.length; j++) {
           const out = outputs[j];
           const src = chunk[j];
           if (!out.translated) continue;
 
-          outbound.push({ key: out.key, translated: out.translated, isFullText: false });
+          // ALWAYS restore Unity rich-text tags (<color>, <b>, {0}, etc.) BEFORE saving or pushing!
+          const fullRestored = unmaskRichText(src.maskObj, out.translated);
+
+          outbound.push({ key: out.key, translated: fullRestored, isFullText: true });
           currentDb[src.original] = {
             original: src.original,
-            translated: out.translated,
+            translated: fullRestored,
             componentType: src.componentType,
             sceneName: src.sceneName,
             manual: false,
@@ -379,7 +447,7 @@ export class BridgeServer extends EventEmitter {
           this.emit('text-captured', {
             gameId,
             original: src.original,
-            translated: out.translated,
+            translated: fullRestored,
             componentType: src.componentType,
             sceneName: src.sceneName,
           });
@@ -387,7 +455,7 @@ export class BridgeServer extends EventEmitter {
 
         if (outbound.length > 0) {
           this.sendOneWay(gameId, { type: 'translation_result', items: outbound });
-          this.scheduleDiskFlush(gameId);
+          this.scheduleDiskFlush(gameId, targetLang);
         }
       } finally {
         for (const item of chunk) activeSet!.delete(item.key);

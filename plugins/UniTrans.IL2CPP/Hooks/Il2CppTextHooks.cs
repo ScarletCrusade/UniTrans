@@ -25,7 +25,7 @@ namespace UniTrans.IL2CPP.Hooks
         private readonly Il2CppRuntimeConfig _config;
         private readonly TranslationCache _cache;
         private readonly Il2CppFontPatcher _fontPatcher;
-        private readonly TypewriterDebouncer _debouncer = new TypewriterDebouncer(130);
+        private readonly TypewriterDebouncer _debouncer = new TypewriterDebouncer(160);
         private readonly Action<string, string, string, string> _onTextCaptured;
         private readonly Action<string> _log;
 
@@ -149,7 +149,7 @@ namespace UniTrans.IL2CPP.Hooks
             if (_tracked.TryGetValue(id, out var existing) && existing.LastAppliedText == incoming)
                 return incoming;
 
-            if (!RichTextProcessor.ShouldTranslate(incoming, _config.SourceLang, _config.TranslateNonJapanese))
+            if (!RichTextProcessor.ShouldTranslate(incoming, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
                 return incoming;
 
             var kind = DetectKind(comp);
@@ -225,7 +225,7 @@ namespace UniTrans.IL2CPP.Hooks
                 if (_tracked.TryGetValue(id, out var existing) && existing.LastAppliedText == cur)
                     continue;
 
-                if (!RichTextProcessor.ShouldTranslate(cur, _config.SourceLang, _config.TranslateNonJapanese))
+                if (!RichTextProcessor.ShouldTranslate(cur, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
                     continue;
 
                 var entry = RegisterOrUpdate(id, typedObj, kind, textProp, cur);
@@ -252,7 +252,7 @@ namespace UniTrans.IL2CPP.Hooks
             }
         }
 
-        public void RefreshAllTrackedDisplay()
+        public void RefreshAllTrackedDisplay(bool clearUncached = false)
         {
             foreach (var kv in _tracked)
             {
@@ -261,9 +261,21 @@ namespace UniTrans.IL2CPP.Hooks
                 if (_config.TranslationEnabled)
                 {
                     if (_cache.TryGet(entry.OriginalText, out var cached))
+                    {
                         ApplyTranslationToEntry(entry, cached);
+                    }
+                    else if (clearUncached)
+                    {
+                        entry.TranslatedText = null;
+                        SetTextSafe(entry, entry.OriginalText, patchFont: false);
+                        entry.LastAppliedText = null;
+                        if (RichTextProcessor.ShouldTranslate(entry.OriginalText, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
+                            _cache.QueueForTranslation(entry.OriginalText, entry.Kind, GetActiveSceneName());
+                    }
                     else if (!string.IsNullOrEmpty(entry.TranslatedText))
+                    {
                         ApplyTranslationToEntry(entry, entry.TranslatedText);
+                    }
                 }
                 else
                 {

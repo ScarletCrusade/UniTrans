@@ -272,7 +272,7 @@ namespace UniTrans.IL2CPP
                                 var translatedMasked = item.GetString("translated", "");
                                 bool isFull = item.GetBool("isFullText", false);
                                 string finalText = isFull
-                                    ? translatedMasked
+                                    ? RichTextProcessor.EnsureUnmasked(key, translatedMasked)
                                     : Cache.ApplyMaskedResult(key, translatedMasked);
                                 if (isFull) Cache.Set(key, finalText);
                                 if (!string.IsNullOrEmpty(finalText))
@@ -285,10 +285,12 @@ namespace UniTrans.IL2CPP
                 case "reload_translations":
                 {
                     var entries = msg.GetDict("entries");
-                    if (entries != null)
+                    bool clearExisting = msg.GetBool("clearExisting", false);
+                    if (entries != null || clearExisting)
                     {
-                        Cache.BulkLoad(entries);
-                        TextHooks.RefreshAllTrackedDisplay();
+                        Cache.BulkLoad(entries, clearExisting);
+                        TextHooks.RefreshAllTrackedDisplay(clearExisting);
+                        TextHooks.SweepActiveSceneTexts();
                     }
                     if (!string.IsNullOrEmpty(reqId))
                         Ipc.SendResponse(reqId, true, new Dictionary<string, object> { ["cachedCount"] = Cache.CachedCount });
@@ -298,6 +300,7 @@ namespace UniTrans.IL2CPP
                 {
                     RuntimeConfig.ApplyFromDict(msg);
                     TextHooks.RefreshAllTrackedDisplay();
+                    TextHooks.SweepActiveSceneTexts();
                     if (!string.IsNullOrEmpty(reqId)) Ipc.SendResponse(reqId, true);
                     break;
                 }

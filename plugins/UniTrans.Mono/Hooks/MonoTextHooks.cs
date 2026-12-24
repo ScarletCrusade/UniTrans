@@ -31,7 +31,7 @@ namespace UniTrans.Mono.Hooks
         private readonly RuntimeConfig _config;
         private readonly TranslationCache _cache;
         private readonly VietnameseFontPatcher _fontPatcher;
-        private readonly TypewriterDebouncer _debouncer = new TypewriterDebouncer(130);
+        private readonly TypewriterDebouncer _debouncer = new TypewriterDebouncer(160);
         private readonly Action<string> _log;
         private readonly Action<string, string, string, string> _onTextCaptured;
 
@@ -208,7 +208,7 @@ namespace UniTrans.Mono.Hooks
                 return;
 
             if (!self._config.TranslationEnabled) return;
-            if (!RichTextProcessor.ShouldTranslate(value, self._config.SourceLang, self._config.TranslateNonJapanese))
+            if (!RichTextProcessor.ShouldTranslate(value, self._config.SourceLang, self._config.TranslateNonJapanese, self._config.TargetLang))
                 return;
 
             if (self._cache.TryGet(value, out var translated))
@@ -229,7 +229,7 @@ namespace UniTrans.Mono.Hooks
             if (_tracked.TryGetValue(id, out var existing) && existing.LastAppliedText == incoming)
                 return incoming;
 
-            if (!RichTextProcessor.ShouldTranslate(incoming, _config.SourceLang, _config.TranslateNonJapanese))
+            if (!RichTextProcessor.ShouldTranslate(incoming, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
                 return incoming;
 
             var kind = DetectComponentKind(comp);
@@ -329,7 +329,7 @@ namespace UniTrans.Mono.Hooks
                     }
                 }
 
-                if (!RichTextProcessor.ShouldTranslate(current, _config.SourceLang, _config.TranslateNonJapanese))
+                if (!RichTextProcessor.ShouldTranslate(current, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
                     continue;
 
                 var entry = RegisterOrUpdateTracked(id, comp, kind, textProp, current);
@@ -369,7 +369,7 @@ namespace UniTrans.Mono.Hooks
         /// <summary>
         /// Toggles all live UI text instantly between Original Japanese and Translated text (Alt+T).
         /// </summary>
-        public void RefreshAllTrackedDisplay()
+        public void RefreshAllTrackedDisplay(bool clearUncached = false)
         {
             foreach (var kv in _tracked)
             {
@@ -380,9 +380,21 @@ namespace UniTrans.Mono.Hooks
                 if (_config.TranslationEnabled)
                 {
                     if (_cache.TryGet(entry.OriginalText, out var cached))
+                    {
                         ApplyTranslationToEntry(entry, cached);
+                    }
+                    else if (clearUncached)
+                    {
+                        entry.TranslatedText = null;
+                        SetComponentTextSafe(entry, entry.OriginalText, patchFont: false);
+                        entry.LastAppliedText = null;
+                        if (RichTextProcessor.ShouldTranslate(entry.OriginalText, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
+                            _cache.QueueForTranslation(entry.OriginalText, entry.ComponentKind, GetActiveSceneName());
+                    }
                     else if (!string.IsNullOrEmpty(entry.TranslatedText))
+                    {
                         ApplyTranslationToEntry(entry, entry.TranslatedText);
+                    }
                 }
                 else
                 {

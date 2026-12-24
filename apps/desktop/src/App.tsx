@@ -290,6 +290,7 @@ export default function App() {
             {activeTab === 'translator' && (
               <TranslatorPage
                 gameId={selectedGame?.id || ''}
+                targetLang={settings?.targetLang || 'vi'}
                 liveStatus={liveStatus}
                 liveFeedVersion={liveFeedVersion}
                 onNotify={notify}

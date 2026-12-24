@@ -57,14 +57,19 @@ namespace UniTrans.Core.Translation
                 SaveToDisk();
         }
 
-        public void BulkLoad(Dictionary<string, object> entries)
+        public void BulkLoad(Dictionary<string, object> entries, bool clearExisting = false)
         {
+            if (clearExisting)
+            {
+                _cache.Clear();
+                _inFlight.Clear();
+            }
             if (entries == null) return;
             foreach (var kv in entries)
             {
                 if (!string.IsNullOrEmpty(kv.Key) && kv.Value is string val && !string.IsNullOrEmpty(val))
                 {
-                    _cache[kv.Key] = val;
+                    _cache[kv.Key] = RichTextProcessor.EnsureUnmasked(kv.Key, val);
                     _inFlight.TryRemove(kv.Key, out _);
                 }
             }
@@ -115,10 +120,15 @@ namespace UniTrans.Core.Translation
             if (string.IsNullOrEmpty(originalKey) || string.IsNullOrEmpty(translatedMaskedCore))
                 return null;
 
-            string finalText = translatedMaskedCore;
+            string finalText;
             if (_inFlight.TryRemove(originalKey, out var mask) && mask != null)
             {
                 finalText = RichTextProcessor.Unmask(mask, translatedMaskedCore);
+            }
+            else
+            {
+                // Always restore tokens even if this key was already removed from _inFlight
+                finalText = RichTextProcessor.EnsureUnmasked(originalKey, translatedMaskedCore);
             }
 
             _cache[originalKey] = finalText;

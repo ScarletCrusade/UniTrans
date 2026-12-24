@@ -140,7 +140,7 @@ const vi = {
   restoreBackupBtn: 'Khôi phục bản này',
 
   // Settings Page
-  langAndIpcTitle: 'Ngôn ngữ Giao diện, Dịch Thuật & Cổng IPC',
+  langAndIpcTitle: 'Ngôn ngữ Dịch Thuật & Cổng IPC',
   saveSettingsBtn: 'Lưu Cài Đặt',
   uiLanguageLabel: 'Ngôn ngữ giao diện App',
   sourceLangLabel: 'Ngôn ngữ gốc (Game)',
@@ -316,7 +316,7 @@ const en: Dict = {
   backupAtLabel: 'Backed up at',
   restoreBackupBtn: 'Restore Backup',
 
-  langAndIpcTitle: 'App Language, Translation Pair & IPC Port',
+  langAndIpcTitle: 'Translation Languages & IPC Port',
   saveSettingsBtn: 'Save Settings',
   uiLanguageLabel: 'App Interface Language',
   sourceLangLabel: 'Source Language (Game)',
@@ -489,7 +489,7 @@ const zh: Dict = {
   backupAtLabel: '备份时间',
   restoreBackupBtn: '恢复此备份',
 
-  langAndIpcTitle: '界面语言、翻译语言与 IPC 端口',
+  langAndIpcTitle: '翻译语言与 IPC 端口',
   saveSettingsBtn: '保存设置',
   uiLanguageLabel: '软件界面语言',
   sourceLangLabel: '游戏源语言',
@@ -662,7 +662,7 @@ const ja: Dict = {
   backupAtLabel: '保存日時',
   restoreBackupBtn: 'この時点へ復元',
 
-  langAndIpcTitle: 'アプリ言語・翻訳ペア・IPC ポート',
+  langAndIpcTitle: '翻訳言語と IPC ポート',
   saveSettingsBtn: '設定を保存',
   uiLanguageLabel: 'アプリ表示言語',
   sourceLangLabel: '翻訳元言語 (ゲーム)',

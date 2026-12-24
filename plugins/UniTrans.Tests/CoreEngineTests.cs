@@ -139,21 +139,48 @@ namespace UniTrans.Tests
         }
 
         [Fact]
-        public void TypewriterDebouncer_DelaysGrowingTextUntilStabilized()
+        public void TypewriterDebouncer_DelaysGrowingTextIncludingRichTextWrappers()
         {
-            var debouncer = new TypewriterDebouncer(200);
+            var debouncer = new TypewriterDebouncer(160);
             string captured = null;
 
-            Assert.True(debouncer.Observe(1, "こ", 1000, s => captured = s));
-            Assert.False(debouncer.Observe(1, "こん", 1050, s => captured = s));
-            Assert.False(debouncer.Observe(1, "こんにち", 1100, s => captured = s));
-            Assert.False(debouncer.Observe(1, "こんにちは", 1150, s => captured = s));
+            // Even frame 1 short "<color=#FFFFFF>え</color>" is held, and growing wrapped frames debounce properly!
+            Assert.False(debouncer.Observe(1, "<color=#FFFFFF>え</color>", 1000, s => captured = s));
+            Assert.False(debouncer.Observe(1, "<color=#FFFFFF>え？</color>", 1050, s => captured = s));
+            Assert.False(debouncer.Observe(1, "<color=#FFFFFF>え？俺</color>", 1100, s => captured = s));
+            Assert.False(debouncer.Observe(1, "<color=#FFFFFF>え？俺は誰だ</color>", 1150, s => captured = s));
 
             debouncer.Tick(1250);
             Assert.Null(captured);
 
-            debouncer.Tick(1400);
-            Assert.Equal("こんにちは", captured);
+            debouncer.Tick(1350);
+            Assert.Equal("<color=#FFFFFF>え？俺は誰だ</color>", captured);
+        }
+
+        [Fact]
+        public void RichTextProcessor_SupportsAllSourceLanguages_AndGuaranteesUnmasking()
+        {
+            // English -> Vietnamese
+            Assert.True(RichTextProcessor.ShouldTranslate("New Game", "en", true, "vi"));
+            Assert.True(RichTextProcessor.ShouldTranslate("Settings", "auto", true, "vi"));
+            Assert.False(RichTextProcessor.ShouldTranslate("Scene_OldBeach", "en", true, "vi"));
+            Assert.False(RichTextProcessor.ShouldTranslate("Cài đặt", "en", true, "vi"));
+
+            // Korean -> English / Vietnamese
+            Assert.True(RichTextProcessor.ShouldTranslate("안녕하세요", "ko", true, "vi"));
+            Assert.True(RichTextProcessor.ShouldTranslate("설정", "auto", true, "en"));
+
+            // Chinese -> English
+            Assert.True(RichTextProcessor.ShouldTranslate("开始游戏", "zh", true, "en"));
+
+            // EnsureUnmasked restores leaked [[T0]] / [[T1]] tokens cleanly
+            string rawOrig = "<color=#7bdb3b>ビーチ</color>にうつ伏せの男が、ゆっくりと目を開ける...";
+            string leaked = "[[T0]]Một người đàn ông nằm úp mặt trên bãi biển [[T1]] từ từ mở mắt...";
+            string restored = RichTextProcessor.EnsureUnmasked(rawOrig, leaked);
+            Assert.DoesNotContain("[[T0]]", restored);
+            Assert.DoesNotContain("[[T1]]", restored);
+            Assert.Contains("<color=#7bdb3b>", restored);
+            Assert.Contains("</color>", restored);
         }
 
         [Fact]

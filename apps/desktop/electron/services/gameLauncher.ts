@@ -150,19 +150,21 @@ export class GameLauncherService {
 
     // Write live runtime config linking Unity game -> Desktop App IPC port & offline cache
     const settings = this.store.getSettings();
+    const activeSource = settings.sourceLang || game.runtimeConfig.sourceLang || 'ja';
+    const activeTarget = settings.targetLang || game.runtimeConfig.targetLang || 'vi';
     const runtimeCfg = {
       gameId: game.id,
       ipcHost: '127.0.0.1',
       ipcPort: settings.ipcPort || 39555,
-      sourceLang: game.runtimeConfig.sourceLang || settings.sourceLang || 'ja',
-      targetLang: game.runtimeConfig.targetLang || settings.targetLang || 'vi',
-      translateNonJapanese: game.runtimeConfig.translateNonJapanese,
+      sourceLang: activeSource,
+      targetLang: activeTarget,
+      translateNonJapanese: activeSource !== 'ja' || game.runtimeConfig.translateNonJapanese,
       translationEnabled: game.runtimeConfig.translationEnabled,
       autoResizeUi: game.runtimeConfig.autoResizeUi,
       forceFontOverride: game.runtimeConfig.forceFontOverride,
       fontOverrideName: game.runtimeConfig.fontOverrideName || 'Segoe UI',
       fontScale: game.runtimeConfig.fontScale || 1.0,
-      localCachePath: this.store.getFlatCachePath(game.id),
+      localCachePath: this.store.getFlatCachePath(game.id, activeTarget),
       overlayVisible: false,
     };
     fs.writeFileSync(

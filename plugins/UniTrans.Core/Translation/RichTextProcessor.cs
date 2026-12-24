@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
 using System.Text.RegularExpressions;
 
 namespace UniTrans.Core.Translation
@@ -15,18 +14,16 @@ namespace UniTrans.Core.Translation
     }
 
     /// <summary>
-    /// Handles Japanese/source script detection, Unity rich-text tag preservation
+    /// Handles multi-language script detection (JA/ZH/KO/EN/Auto), Unity rich-text tag preservation
     /// (&lt;color&gt;, &lt;size&gt;, &lt;b&gt;, &lt;ruby&gt;, format placeholders {0}/%s),
-    /// and typewriter streaming text stabilization.
+    /// and tag-aware typewriter streaming text stabilization.
     /// </summary>
     public static class RichTextProcessor
     {
-        // Matches Unity / TMP / Utage rich-text tags like <color=#ff00aa>, </color>, <size=24>, <sprite=0>, <br>
         private static readonly Regex TagRegex = new Regex(
             @"<\/?(?:color|size|b|i|u|s|sup|sub|mark|align|alpha|cspace|font|indent|line-height|line-indent|link|lowercase|uppercase|smallcaps|margin|mspace|nobr|noparse|page|pos|rotate|space|sprite|style|voffset|width|material|quad|br|param|ruby|rt)(?:=[^>]*)?\s*\/?>",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        // Matches ruby tags <ruby=reading>base</ruby> or <ruby>base<rt>reading</rt></ruby>
         private static readonly Regex RubyAttrRegex = new Regex(
             @"<ruby=[^>]+>(.*?)<\/ruby>",
             RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
@@ -35,7 +32,6 @@ namespace UniTrans.Core.Translation
             @"<ruby>(.*?)<rt>.*?<\/rt><\/ruby>",
             RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
 
-        // Format placeholders like {0}, {name}, %d, %s, %1$s, \n, \r\n
         private static readonly Regex PlaceholderRegex = new Regex(
             @"(\{\d+(?::[^}]*)?\}|%[-+#0 ]*\d*(?:\.\d+)?[hlL]?[diuoxXfFeEgGaAcspn%]|\\[nrt])",
             RegexOptions.Compiled);
@@ -44,9 +40,14 @@ namespace UniTrans.Core.Translation
             @"^(?<open><(?:color|size|b|i|align|font|style)(?:=[^>]*)?>)(?<inner>[\s\S]*)(?<close><\/(?:color|size|b|i|align|font|style)>)$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        // Restores placeholder tokens even if translators add spaces around brackets
+        // Restores placeholder tokens even if Google/Bing/AI adds spaces or changes case (e.g. [[ T0 ]], [[t0]], ⟪0⟫)
         private static readonly Regex TokenRestoreRegex = new Regex(
-            @"⟪\s*(\d+)\s*⟫|\[\[\s*T\s*(\d+)\s*\]\]",
+            @"⟪\s*(\d+)\s*⟫|\[\s*\[\s*[Tt]\s*(\d+)\s*\]\s*\]",
+            RegexOptions.Compiled);
+
+        // Technical identifiers like Scene_OldBeach, btn_start_01, TMP_Text, FPS_60
+        private static readonly Regex TechnicalIdentifierRegex = new Regex(
+            @"^[A-Za-z0-9]+_[A-Za-z0-9_\-\.]+$",
             RegexOptions.Compiled);
 
         public static bool ContainsJapanese(string text)
@@ -55,7 +56,6 @@ namespace UniTrans.Core.Translation
             for (int i = 0; i < text.Length; i++)
             {
                 char c = text[i];
-                // Hiragana, Katakana, Katakana Phonetic, Halfwidth Katakana, CJK Ideographs
                 if ((c >= '\u3040' && c <= '\u30FF') ||
                     (c >= '\u4E00' && c <= '\u9FFF') ||
                     (c >= '\u3400' && c <= '\u4DBF') ||
@@ -63,6 +63,58 @@ namespace UniTrans.Core.Translation
                 {
                     return true;
                 }
+            }
+            return false;
+        }
+
+        public static bool ContainsKana(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if ((c >= '\u3040' && c <= '\u30FF') || (c >= '\uFF66' && c <= '\uFF9F'))
+                    return true;
+            }
+            return false;
+        }
+
+        public static bool ContainsCjk(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if ((c >= '\u4E00' && c <= '\u9FFF') || (c >= '\u3400' && c <= '\u4DBF'))
+                    return true;
+            }
+            return false;
+        }
+
+        public static bool ContainsKorean(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if ((c >= '\uAC00' && c <= '\uD7AF') ||
+                    (c >= '\u1100' && c <= '\u11FF') ||
+                    (c >= '\u3130' && c <= '\u318F'))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static bool ContainsAsciiLetters(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+                    return true;
             }
             return false;
         }
@@ -83,13 +135,21 @@ namespace UniTrans.Core.Translation
             return false;
         }
 
-        public static bool ShouldTranslate(string text, string sourceLang = "ja", bool translateNonJapanese = false)
+        public static bool ContainsUnrestoredTokens(string text)
+        {
+            return !string.IsNullOrEmpty(text) && TokenRestoreRegex.IsMatch(text);
+        }
+
+        public static bool ShouldTranslate(
+            string text,
+            string sourceLang = "ja",
+            bool translateNonJapanese = false,
+            string targetLang = "vi")
         {
             if (string.IsNullOrWhiteSpace(text)) return false;
             var trimmed = text.Trim();
             if (trimmed.Length == 0 || trimmed.Length > 4000) return false;
 
-            // Strip tags to inspect actual visible text
             var visible = StripAllTags(trimmed).Trim();
             if (visible.Length == 0) return false;
 
@@ -105,22 +165,61 @@ namespace UniTrans.Core.Translation
             }
             if (!hasLetter) return false;
 
-            // Skip paths / URLs / technical identifiers
+            // Skip URLs, paths, internal identifiers like Scene_OldBeach, btn_ok_1
             if (visible.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                 visible.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                visible.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
+                visible.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) ||
+                TechnicalIdentifierRegex.IsMatch(visible))
                 return false;
 
-            if (string.Equals(sourceLang, "ja", StringComparison.OrdinalIgnoreCase) && !translateNonJapanese)
-            {
+            string src = (sourceLang ?? "ja").Trim().ToLowerInvariant();
+            string tgt = (targetLang ?? "vi").Trim().ToLowerInvariant();
+
+            // Skip if text is already clearly in target language
+            if (tgt == "vi" && ContainsVietnameseDiacritics(visible))
+                return false;
+            if (tgt == "ko" && ContainsKorean(visible) && src != "ko")
+                return false;
+            if (tgt == "ja" && ContainsKana(visible) && src != "ja")
+                return false;
+
+            if (src == "ja" && !translateNonJapanese)
                 return ContainsJapanese(visible);
+
+            if (src == "zh" || src == "zh-cn" || src == "zh-tw")
+                return ContainsCjk(visible);
+
+            if (src == "ko")
+                return ContainsKorean(visible);
+
+            if (src == "en")
+            {
+                if (tgt == "en") return false;
+                if (!ContainsAsciiLetters(visible)) return false;
+                // Skip single-char abbreviations like "X", "A", "B" or short numeric codes like "Lv.5", "HP", "MP", "FPS"
+                if (visible.Length < 2) return false;
+                return true;
             }
 
-            // Skip already Vietnamese text when translating to Vietnamese
-            if (ContainsVietnameseDiacritics(visible))
-                return false;
+            // "auto" (or any other language code like fr/de/ru/th/etc.)
+            if (ContainsJapanese(visible) || ContainsKorean(visible) || ContainsCjk(visible))
+                return true;
+
+            // For non-CJK scripts in auto mode (English, Russian, European, etc.):
+            if (tgt == "en" && !HasNonAsciiLetters(visible))
+                return false; // Avoid sending English text when target is already English
 
             return visible.Length >= 2;
+        }
+
+        private static bool HasNonAsciiLetters(string text)
+        {
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] > 0x7F && char.IsLetter(text[i]))
+                    return true;
+            }
+            return false;
         }
 
         public static string StripAllTags(string text)
@@ -149,12 +248,10 @@ namespace UniTrans.Core.Translation
                 if (!m.Success) break;
                 var openTag = m.Groups["open"].Value;
                 var closeTag = m.Groups["close"].Value;
-                // Confirm tag names match
                 var openName = ExtractTagName(openTag);
                 var closeName = ExtractTagName(closeTag);
                 if (!string.Equals(openName, closeName, StringComparison.OrdinalIgnoreCase))
                     break;
-                // Avoid peeling if the same tag closes/reopens inside inner
                 var inner = m.Groups["inner"].Value;
                 if (inner.IndexOf("</" + openName + ">", StringComparison.OrdinalIgnoreCase) >= 0)
                     break;
@@ -194,10 +291,22 @@ namespace UniTrans.Core.Translation
                 var numStr = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
                 if (int.TryParse(numStr, out int idx) && idx >= 0 && idx < mask.InlineTokens.Count)
                     return mask.InlineTokens[idx];
-                return match.Value;
+                return string.Empty; // Strip orphaned token markers rather than showing raw [[T0]]
             });
 
             return mask.OuterPrefix + restored + mask.OuterSuffix;
+        }
+
+        /// <summary>
+        /// Guarantees any string containing residual [[T0]]/[[T1]] markers is restored cleanly
+        /// against its original Unity rich-text source.
+        /// </summary>
+        public static string EnsureUnmasked(string original, string candidateTranslated)
+        {
+            if (string.IsNullOrEmpty(candidateTranslated)) return candidateTranslated;
+            if (!ContainsUnrestoredTokens(candidateTranslated)) return candidateTranslated;
+            var mask = Mask(original);
+            return Unmask(mask, candidateTranslated);
         }
 
         private static string ExtractTagName(string tag)
@@ -212,64 +321,79 @@ namespace UniTrans.Core.Translation
     }
 
     /// <summary>
-    /// Detects character-by-character typewriter animations and delays translation dispatch
-    /// until the dialogue line stops growing, preventing API spam with partial lines.
+    /// Tag-aware typewriter detector: compares stripped visible text so Unity rich-text wrappers
+    /// like &lt;color=#FFFFFF&gt;え&lt;/color&gt; -&gt; &lt;color=#FFFFFF&gt;え？&lt;/color&gt; are
+    /// accurately detected as growing dialogue lines and only dispatched once stabilized!
     /// </summary>
     public sealed class TypewriterDebouncer
     {
         private sealed class PendingEntry
         {
-            public string LastText;
+            public string LastRawText;
+            public string LastVisibleText;
             public long LastUpdateTicks;
-            public bool WasGrowing;
+            public bool PendingStabilize;
+            public bool KnownTypewriter;
             public Action<string> Callback;
         }
 
         private readonly Dictionary<int, PendingEntry> _entries = new Dictionary<int, PendingEntry>();
         private readonly long _debounceMs;
 
-        public TypewriterDebouncer(long debounceMs = 220)
+        public TypewriterDebouncer(long debounceMs = 160)
         {
-            _debounceMs = Math.Max(50, debounceMs);
+            _debounceMs = Math.Max(60, debounceMs);
         }
 
         /// <summary>
-        /// Returns true if text should be translated immediately; returns false if held for debounce.
+        /// Returns true if text should be translated immediately; returns false if held for stabilization.
         /// </summary>
         public bool Observe(int instanceKey, string newText, long nowMs, Action<string> onStabilized)
         {
+            string visible = RichTextProcessor.StripAllTags(newText ?? string.Empty).Trim();
+
             if (_entries.TryGetValue(instanceKey, out var entry))
             {
                 long elapsed = nowMs - entry.LastUpdateTicks;
-                bool isGrowing = elapsed < 450 &&
-                                 newText.Length > entry.LastText.Length &&
-                                 newText.StartsWith(entry.LastText, StringComparison.Ordinal);
+                bool isGrowing = elapsed < 600 &&
+                                 visible.Length > entry.LastVisibleText.Length &&
+                                 entry.LastVisibleText.Length > 0 &&
+                                 visible.StartsWith(entry.LastVisibleText, StringComparison.Ordinal);
 
                 if (isGrowing)
                 {
-                    entry.LastText = newText;
+                    entry.LastRawText = newText;
+                    entry.LastVisibleText = visible;
                     entry.LastUpdateTicks = nowMs;
-                    entry.WasGrowing = true;
+                    entry.PendingStabilize = true;
+                    entry.KnownTypewriter = true;
                     entry.Callback = onStabilized;
                     return false;
                 }
 
-                // New unrelated text replaced the growing line
-                entry.LastText = newText;
+                // If this component is a known dialogue typewriter box, hold the first frame of the next line too
+                // so single characters like "え" never leak to the translator!
+                bool shouldHold = entry.KnownTypewriter || (visible.Length <= 2 && elapsed < 1000);
+                entry.LastRawText = newText;
+                entry.LastVisibleText = visible;
                 entry.LastUpdateTicks = nowMs;
-                entry.WasGrowing = false;
-                entry.Callback = onStabilized;
-                return true;
+                entry.PendingStabilize = shouldHold;
+                entry.Callback = shouldHold ? onStabilized : null;
+                return !shouldHold;
             }
 
+            // Very first time seeing this component: hold tiny 1-2 char snippets briefly in case it's frame 1 of a typewriter
+            bool holdInitial = visible.Length <= 2;
             _entries[instanceKey] = new PendingEntry
             {
-                LastText = newText,
+                LastRawText = newText,
+                LastVisibleText = visible,
                 LastUpdateTicks = nowMs,
-                WasGrowing = false,
-                Callback = onStabilized
+                PendingStabilize = holdInitial,
+                KnownTypewriter = false,
+                Callback = holdInitial ? onStabilized : null
             };
-            return true;
+            return !holdInitial;
         }
 
         public void Tick(long nowMs)
@@ -282,12 +406,12 @@ namespace UniTrans.Core.Translation
             foreach (var kv in _entries)
             {
                 var elapsed = nowMs - kv.Value.LastUpdateTicks;
-                if (kv.Value.WasGrowing && elapsed >= _debounceMs)
+                if (kv.Value.PendingStabilize && elapsed >= _debounceMs)
                 {
                     if (toFire == null) toFire = new List<int>();
                     toFire.Add(kv.Key);
                 }
-                else if (!kv.Value.WasGrowing && elapsed > 10000)
+                else if (!kv.Value.PendingStabilize && !kv.Value.KnownTypewriter && elapsed > 12000)
                 {
                     if (toPrune == null) toPrune = new List<int>();
                     toPrune.Add(kv.Key);
@@ -299,9 +423,9 @@ namespace UniTrans.Core.Translation
                 foreach (var key in toFire)
                 {
                     var entry = _entries[key];
-                    entry.WasGrowing = false;
+                    entry.PendingStabilize = false;
                     var cb = entry.Callback;
-                    var finalText = entry.LastText;
+                    var finalText = entry.LastRawText;
                     entry.Callback = null;
                     cb?.Invoke(finalText);
                 }
