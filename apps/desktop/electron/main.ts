@@ -19,6 +19,10 @@ import { BridgeServer } from './services/bridgeServer';
 import { GameLauncherService } from './services/gameLauncher';
 import { SaveInspectorService, scanGameAssetsForEs3Passwords } from './services/saveInspector';
 import { maskRichText, unmaskRichText } from './services/richTextMasker';
+import { detectSteamMetaForExe, scanSteamUnityGames } from './services/steamScanner';
+
+const APP_AUTHOR = 'ScarletCrusade';
+const APP_REPO_URL = 'https://github.com/ScarletCrusade/UniTrans';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 
@@ -97,8 +101,39 @@ bridge.on('es3-key-discovered', (ev) => broadcast('bridge:es3-key-discovered', e
 bridge.on('log', (line) => broadcast('app:log', { time: new Date().toISOString(), message: line }));
 
 function registerIpcHandlers(): void {
+  // === App Metadata & Safe External Links ===
+  ipcMain.handle('app:info', () => ({
+    version: app.getVersion(),
+    author: APP_AUTHOR,
+    repoUrl: APP_REPO_URL,
+  }));
+
+  ipcMain.handle('app:open-external', async (_ev, url: string) => {
+    if (typeof url !== 'string') return false;
+    const trimmed = url.trim();
+    if (!/^https:\/\//i.test(trimmed) && !/^steam:\/\//i.test(trimmed)) {
+      throw new Error('Blocked unsupported external URL scheme.');
+    }
+    await shell.openExternal(trimmed);
+    return true;
+  });
+
   // === Library & Detection ===
   ipcMain.handle('games:list', () => store.getGames());
+
+  ipcMain.handle('games:scan-steam', async (_ev, extraDirs?: string[]) => {
+    const existing = new Set(store.getGames().map((g) => g.exePath.toLowerCase()));
+    return scanSteamUnityGames(existing, Array.isArray(extraDirs) ? extraDirs : []);
+  });
+
+  ipcMain.handle('games:pick-steam-dir', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Chọn thư mục Steam hoặc SteamLibrary (có chứa thư mục steamapps)',
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
 
   ipcMain.handle('games:pick-exe', async () => {
     const res = await dialog.showOpenDialog({
@@ -114,15 +149,19 @@ function registerIpcHandlers(): void {
     return detectUnityGame(exePath);
   });
 
-  ipcMain.handle('games:add', (_ev, exePath: string) => {
+  ipcMain.handle('games:add', (_ev, exePath: string, steamMeta?: { appId?: string; name?: string }) => {
     const det = detectUnityGame(exePath);
     if (!det.isUnity) {
       throw new Error(det.notes[0] || 'File đã chọn không phải game Unity hợp lệ.');
     }
+    const autoSteam = steamMeta?.appId ? null : detectSteamMetaForExe(det.exePath);
+    const resolvedSteamAppId = steamMeta?.appId || autoSteam?.appId || undefined;
+    const resolvedName = steamMeta?.name?.trim() || autoSteam?.name?.trim() || det.gameName;
+
     const settings = store.getSettings();
     const profile: UnityGameProfile = {
       id: store.generateGameId(det.exePath),
-      name: det.gameName,
+      name: resolvedName,
       exePath: det.exePath,
       gameDir: det.gameDir,
       dataDir: det.dataDir,
@@ -135,6 +174,7 @@ function registerIpcHandlers(): void {
       hasExistingBepInEx: det.hasExistingBepInEx,
       hasUniTransPlugin: det.hasUniTransPlugin,
       hasXUnityConflict: det.hasXUnityConflict,
+      steamAppId: resolvedSteamAppId,
       addedAt: new Date().toISOString(),
       runtimeConfig: {
         sourceLang: settings.sourceLang || 'ja',
@@ -190,14 +230,32 @@ function registerIpcHandlers(): void {
     return launcher.getRuntimeStatus();
   });
 
-  ipcMain.handle('games:deploy-and-launch', async (_ev, gameId: string) => {
+  ipcMain.handle('games:deploy-and-launch', async (_ev, gameId: string, options?: { directExe?: boolean }) => {
     const game = store.getGames().find((g) => g.id === gameId);
     if (!game) throw new Error('Không tìm thấy game trong thư viện.');
     await launcher.prepareAndDeploy(game, (msg) =>
       broadcast('app:log', { time: new Date().toISOString(), message: msg })
     );
+
+    if (game.steamAppId && !options?.directExe) {
+      try {
+        broadcast('app:log', {
+          time: new Date().toISOString(),
+          message: `Launching via Valve Steam (steam://rungameid/${game.steamAppId})...`,
+        });
+        await shell.openExternal(`steam://rungameid/${game.steamAppId}`);
+        launcher.markGameLaunched(game.id);
+        return { ok: true, pid: 0, launchMode: 'steam', steamAppId: game.steamAppId, games: store.getGames() };
+      } catch (err: any) {
+        broadcast('app:log', {
+          time: new Date().toISOString(),
+          message: `Steam URI launch fallback to direct .exe (${err?.message || 'error'}).`,
+        });
+      }
+    }
+
     const launchRes = launcher.launchGame(game);
-    return { ok: true, pid: launchRes.pid, games: store.getGames() };
+    return { ok: true, pid: launchRes.pid, launchMode: 'direct', games: store.getGames() };
   });
 
   ipcMain.handle('games:clean-unhook', (_ev, gameId: string) => {

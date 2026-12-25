@@ -1,6 +1,9 @@
 # UniTrans Studio
 
-**All-in-one Real-Time Translator & Stats/Save Editor for Unity Games (Mono & IL2CPP).**
+**All-in-one Real-Time Translator & Stats/Save Editor for Unity Games (Mono & IL2CPP) — by [ScarletCrusade](https://github.com/ScarletCrusade/UniTrans).**
+
+> **100% Free & Open-Source:** This tool is completely free. If you paid money for this tool, you have been scammed!
+> **Hoàn toàn miễn phí:** Đây là công cụ hoàn toàn miễn phí. Nếu bạn phải trả tiền để mua tool này, bạn đã bị lừa đảo (scam)!
 
 [English](#-english) | [Tiếng Việt](#-tiếng-việt)
 
@@ -14,7 +17,7 @@
 - **Edit in-game stats that Cheat Engine struggles with:** money, gold, points, HP/MP, flags,... and CG unlocks — directly inside Unity's live game data so changes **apply immediately and persist in save files**.
 
 ### Key Features
-- **Drag & Drop Launch:** Drop any Unity `Game.exe` into the app. Automatically detects **Mono** vs **IL2CPP** (`x64`/`x86`) and sets up BepInEx cleanly without breaking original game files (includes 1-click **Clean Unhook**).
+- **Drag & Drop + Steam Library Auto-Detection:** Drop any Unity `Game.exe` or click **Scan Steam Library** to auto-detect installed Valve Steam Unity games across all Steam libraries. Automatically detects **Mono** vs **IL2CPP** (`x64`/`x86`) and sets up BepInEx cleanly without modifying original game files (includes 1-click **Clean Unhook**).
 - **Multi-Language UI:** Switch the app interface anytime between **English**, **Tiếng Việt**, **简体中文**, and **日本語**.
 - **9 Translation Engines:**
   - **Free (No API Key):** Google Translate, Bing/Edge Translate
@@ -52,7 +55,7 @@ npm run dist:exe       # Package standalone Windows .exe into release/
 - **Quét & chỉnh chỉ số nơi Cheat Engine hay bó tay:** tiền, chỉ số, HP/MP, mở khóa CG... — tác động trực tiếp vào dữ liệu gốc của Unity nên **game ăn ngay lập tức và lưu giữ được trong file Save**.
 
 ### Tính năng chính
-- **Kéo thả là chạy:** Kéo thả file `Game.exe` của game Unity vào app, tự nhận diện **Mono** / **IL2CPP** (`x64`/`x86`) và cài plugin sạch không hỏng file gốc (có nút **Gỡ Hook** 1 bấm).
+- **Kéo thả & tự nhận diện game Steam:** Kéo thả file `Game.exe` hoặc bấm **Quét game từ Steam Library** để tự tìm game Unity đã cài trên Steam (Valve) ở mọi ổ đĩa. Tự nhận diện **Mono** / **IL2CPP** (`x64`/`x86`) và cài plugin sạch không chạm file gốc (có nút **Gỡ Hook** 1 bấm).
 - **Giao diện đa ngôn ngữ:** Chuyển đổi tức thì giữa **English**, **Tiếng Việt**, **简体中文** và **日本語**.
 - **9 nguồn dịch linh hoạt:**
   - **Miễn phí không cần key:** Google Translate, Bing/Edge Translate

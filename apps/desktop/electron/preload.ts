@@ -9,11 +9,18 @@ const api = {
     }
   },
 
+  // App Info & Safe External Links
+  getAppInfo: () => ipcRenderer.invoke('app:info'),
+  openExternal: (url: string) => ipcRenderer.invoke('app:open-external', url),
+
   // Library & Detection
   listGames: () => ipcRenderer.invoke('games:list'),
+  scanSteamGames: (extraDirs?: string[]) => ipcRenderer.invoke('games:scan-steam', extraDirs),
+  pickSteamDir: () => ipcRenderer.invoke('games:pick-steam-dir'),
   pickExe: () => ipcRenderer.invoke('games:pick-exe'),
   detectGame: (exePath: string) => ipcRenderer.invoke('games:detect', exePath),
-  addGame: (exePath: string) => ipcRenderer.invoke('games:add', exePath),
+  addGame: (exePath: string, steamMeta?: { appId?: string; name?: string }) =>
+    ipcRenderer.invoke('games:add', exePath, steamMeta),
   updateGame: (profile: any) => ipcRenderer.invoke('games:update', profile),
   removeGame: (gameId: string) => ipcRenderer.invoke('games:remove', gameId),
   openFolder: (dirPath: string) => ipcRenderer.invoke('games:open-folder', dirPath),
@@ -24,7 +31,8 @@ const api = {
     ipcRenderer.invoke('runtime:download', backend, arch),
   importRuntimeZip: (backend: 'mono' | 'il2cpp', arch: 'x64' | 'x86') =>
     ipcRenderer.invoke('runtime:import-zip', backend, arch),
-  deployAndLaunch: (gameId: string) => ipcRenderer.invoke('games:deploy-and-launch', gameId),
+  deployAndLaunch: (gameId: string, options?: { directExe?: boolean }) =>
+    ipcRenderer.invoke('games:deploy-and-launch', gameId, options),
   cleanUnhook: (gameId: string) => ipcRenderer.invoke('games:clean-unhook', gameId),
 
   // Live Bridge

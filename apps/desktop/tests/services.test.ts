@@ -34,6 +34,13 @@ import {
 import { ProfileStore } from '../electron/services/profileStore';
 import { BridgeServer } from '../electron/services/bridgeServer';
 import { BEPINEX_IL2CPP_BUILD, GameLauncherService } from '../electron/services/gameLauncher';
+import {
+  detectSteamMetaForExe,
+  findUnityExeInGameDir,
+  parseAppManifestAcf,
+  parseLibraryFoldersVdf,
+  scanSteamUnityGames,
+} from '../electron/services/steamScanner';
 import AdmZip from 'adm-zip';
 
 const tempDirs: string[] = [];
@@ -630,5 +637,134 @@ describe('GameLauncherService BepInEx 6 IL2CPP Auto-Upgrade', () => {
     expect(fs.existsSync(path.join(gameDir, 'BepInEx', 'plugins', 'OtherMod', 'mod.dll'))).toBe(true);
     const updatedManifest = JSON.parse(fs.readFileSync(path.join(gameDir, 'unitrans_manifest.json'), 'utf-8'));
     expect(updatedManifest.bepinexBuild).toBe(BEPINEX_IL2CPP_BUILD);
+  });
+});
+
+describe('Valve Steam Library Unity Game Scanner', () => {
+  it('parses both modern and legacy libraryfolders.vdf formats cleanly', () => {
+    const modernVdf = `
+"libraryfolders"
+{
+  "0"
+  {
+    "path"    "C:\\\\Program Files (x86)\\\\Steam"
+    "apps"
+    {
+      "228980"    "0"
+      "123456"    "512000"
+    }
+  }
+  "1"
+  {
+    "path"    "D:\\\\SteamLibrary"
+  }
+}`;
+    expect(parseLibraryFoldersVdf(modernVdf)).toEqual([
+      path.normalize('C:\\Program Files (x86)\\Steam'),
+      path.normalize('D:\\SteamLibrary'),
+    ]);
+
+    const legacyVdf = `
+"LibraryFolders"
+{
+  "TimeNextStatsReport" "1700000000"
+  "1"   "E:\\\\Games\\\\SteamLibrary"
+  "2"   "F:\\\\Steam"
+}`;
+    expect(parseLibraryFoldersVdf(legacyVdf)).toEqual([
+      path.normalize('E:\\Games\\SteamLibrary'),
+      path.normalize('F:\\Steam'),
+    ]);
+  });
+
+  it('parses Steam appmanifest_*.acf and ignores non-Unity / helper executables', () => {
+    const acf = `
+"AppState"
+{
+  "appid"       "2456780"
+  "name"        "Sample Steam VN"
+  "StateFlags"  "4"
+  "installdir"  "SampleSteamVN"
+}`;
+    const parsed = parseAppManifestAcf(acf);
+    expect(parsed).toEqual({
+      appId: '2456780',
+      name: 'Sample Steam VN',
+      installDir: 'SampleSteamVN',
+      stateFlags: 4,
+    });
+
+    // Nested Unity game with UnityCrashHandler64.exe present
+    const installDir = makeTempDir('unitrans-steam-game-');
+    const nested = path.join(installDir, 'GameBuild');
+    fs.mkdirSync(path.join(nested, 'SampleVN_Data', 'Managed'), { recursive: true });
+    writeMinimalPe(path.join(nested, 'UnityCrashHandler64.exe'), 'x64');
+    writeMinimalPe(path.join(nested, 'SampleVN.exe'), 'x64');
+    fs.writeFileSync(path.join(nested, 'UnityPlayer.dll'), 'stub');
+
+    const det = findUnityExeInGameDir(installDir);
+    expect(det).not.toBeNull();
+    expect(path.basename(det!.exePath)).toBe('SampleVN.exe');
+    expect(det!.backend).toBe('mono');
+  });
+
+  it('scans multi-library Steam installs end-to-end and avoids non-Steam false positives', async () => {
+    const steamRoot = makeTempDir('unitrans-steam-root-');
+    const secondLib = makeTempDir('unitrans-steam-lib2-');
+
+    const rootApps = path.join(steamRoot, 'steamapps');
+    const lib2Apps = path.join(secondLib, 'steamapps');
+    fs.mkdirSync(path.join(rootApps, 'common', 'NonUnityApp'), { recursive: true });
+    fs.mkdirSync(path.join(lib2Apps, 'common', 'Il2CppHit', 'Il2CppHit_Data', 'il2cpp_data', 'Metadata'), {
+      recursive: true,
+    });
+
+    const escLib2 = secondLib.replace(/\\/g, '\\\\');
+    fs.writeFileSync(
+      path.join(rootApps, 'libraryfolders.vdf'),
+      `"libraryfolders"\n{\n  "0"\n  {\n    "path" "${steamRoot.replace(/\\/g, '\\\\')}"\n  }\n  "1"\n  {\n    "path" "${escLib2}"\n  }\n}`,
+      'utf-8'
+    );
+
+    // Non-Unity app in library 0 (should be filtered out)
+    fs.writeFileSync(
+      path.join(rootApps, 'appmanifest_111111.acf'),
+      `"AppState" { "appid" "111111" "name" "Unreal App" "installdir" "NonUnityApp" }`,
+      'utf-8'
+    );
+    writeMinimalPe(path.join(rootApps, 'common', 'NonUnityApp', 'UnrealApp.exe'), 'x64');
+
+    // Unity IL2CPP app in library 1 (should be discovered)
+    fs.writeFileSync(
+      path.join(lib2Apps, 'appmanifest_987654.acf'),
+      `"AppState" { "appid" "987654" "name" "Steam Unity RPG" "installdir" "Il2CppHit" }`,
+      'utf-8'
+    );
+    const unityExe = path.join(lib2Apps, 'common', 'Il2CppHit', 'Il2CppHit.exe');
+    writeMinimalPe(unityExe, 'x64');
+    fs.writeFileSync(path.join(lib2Apps, 'common', 'Il2CppHit', 'GameAssembly.dll'), 'stub');
+    fs.writeFileSync(
+      path.join(lib2Apps, 'common', 'Il2CppHit', 'Il2CppHit_Data', 'globalgamemanagers'),
+      'hdr 6000.0.30f1 end'
+    );
+
+    const scan = await scanSteamUnityGames(new Set([unityExe.toLowerCase()]), [steamRoot]);
+    const found = scan.games.find((g) => g.appId === '987654');
+    expect(found).toBeDefined();
+    expect(found!.name).toBe('Steam Unity RPG');
+    expect(found!.backend).toBe('il2cpp');
+    expect(found!.unityVersion).toBe('6000.0.30f1');
+    expect(found!.alreadyAdded).toBe(true);
+    expect(scan.games.some((g) => g.appId === '111111')).toBe(false);
+
+    // Verify detectSteamMetaForExe recognizes real Steam library exe
+    expect(detectSteamMetaForExe(unityExe)).toEqual({ appId: '987654', name: 'Steam Unity RPG' });
+
+    // Standalone non-Steam game with leftover steam_appid.txt must NOT be misidentified as Steam Library game
+    const standalone = makeTempDir('unitrans-standalone-');
+    const standaloneExe = path.join(standalone, 'LocalGame.exe');
+    writeMinimalPe(standaloneExe, 'x64');
+    fs.writeFileSync(path.join(standalone, 'steam_appid.txt'), '987654', 'utf-8');
+    expect(detectSteamMetaForExe(standaloneExe)).toBeNull();
   });
 });

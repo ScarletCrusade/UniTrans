@@ -10,8 +10,11 @@ import {
   ChevronDown,
   Radio,
   Globe,
+  ShieldAlert,
+  ExternalLink,
 } from 'lucide-react';
 import {
+  AppMetaInfo,
   AppSettings,
   ConnectedGameStatus,
   RuntimeStatusInfo,
@@ -41,6 +44,11 @@ export default function App() {
   const [selectedGameId, setSelectedGameId] = useState('');
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [uiLang, setUiLang] = useState<UiLanguage>(detectDefaultUiLang);
+  const [appInfo, setAppInfo] = useState<AppMetaInfo>({
+    version: '1.4.0',
+    author: 'ScarletCrusade',
+    repoUrl: 'https://github.com/ScarletCrusade/UniTrans',
+  });
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusInfo | null>(null);
   const [connectedMap, setConnectedMap] = useState<Record<string, ConnectedGameStatus>>({});
   const [liveFeedVersion, setLiveFeedVersion] = useState(0);
@@ -77,7 +85,8 @@ export default function App() {
       window.unitrans.getSettings(),
       window.unitrans.getRuntimeStatus(),
       window.unitrans.getConnectedGames(),
-    ]).then(([loadedGames, loadedSettings, rtStatus, connected]) => {
+      window.unitrans.getAppInfo?.().catch(() => null),
+    ]).then(([loadedGames, loadedSettings, rtStatus, connected, meta]) => {
       setGames(loadedGames || []);
       if (loadedGames?.length > 0) setSelectedGameId(loadedGames[0].id);
       setSettings(loadedSettings);
@@ -88,6 +97,9 @@ export default function App() {
       const map: Record<string, ConnectedGameStatus> = {};
       (connected || []).forEach((c: ConnectedGameStatus) => (map[c.gameId] = c));
       setConnectedMap(map);
+      if (meta?.version) {
+        setAppInfo(meta);
+      }
     });
 
     const unsubs = [
@@ -144,8 +156,13 @@ export default function App() {
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-accent-500 to-rose-500 font-black text-white shadow-lg shadow-accent-500/25">
                 UT
               </div>
-              <div>
-                <h1 className="text-sm font-extrabold tracking-tight text-white">UniTrans Studio</h1>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <h1 className="text-sm font-extrabold tracking-tight text-white">UniTrans Studio</h1>
+                  <span className="rounded bg-accent-500/20 border border-accent-500/35 px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent-300">
+                    v{appInfo.version}
+                  </span>
+                </div>
                 <p className="text-[11px] text-slate-400">{t('appSubtitle')}</p>
               </div>
             </div>
@@ -205,8 +222,8 @@ export default function App() {
             })}
           </nav>
 
-          {/* Live Telemetry Footer */}
-          <div className="border-t border-slate-800/80 p-3.5 text-xs">
+          {/* Live Telemetry & Author / Anti-Scam Notice Footer */}
+          <div className="border-t border-slate-800/80 p-3.5 text-xs space-y-2.5">
             {liveStatus?.connected ? (
               <div className="space-y-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
                 <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
@@ -226,6 +243,27 @@ export default function App() {
                 <div className="mt-0.5 text-[11px]">{t('ipcWaiting')}</div>
               </div>
             )}
+
+            {/* Version, Author & Anti-Scam Free Notice (Synced with UI Language) */}
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-1 text-[11px]">
+                <span className="text-slate-300 truncate">
+                  {t('aboutAuthorLabel')}: <b className="text-white">{appInfo.author}</b>
+                </span>
+                <button
+                  onClick={() => window.unitrans?.openExternal?.(appInfo.repoUrl)}
+                  title={t('aboutOfficialGithub')}
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-surface-900/90 px-1.5 py-0.5 font-mono text-[10px] text-accent-300 hover:text-white border border-slate-700/80 transition"
+                >
+                  v{appInfo.version}
+                  <ExternalLink className="h-2.5 w-2.5" />
+                </button>
+              </div>
+              <div className="flex items-start gap-1.5 text-[10.5px] leading-snug text-amber-200">
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400 mt-0.5" />
+                <span>{t('aboutScamWarning')}</span>
+              </div>
+            </div>
           </div>
         </aside>
 
@@ -316,6 +354,7 @@ export default function App() {
             {activeTab === 'settings' && settings && (
               <SettingsPage
                 settings={settings}
+                appInfo={appInfo}
                 onSaveSettings={async (next) => {
                   const saved = await window.unitrans.saveSettings(next);
                   setSettings(saved);

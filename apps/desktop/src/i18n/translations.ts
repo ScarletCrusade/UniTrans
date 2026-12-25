@@ -213,6 +213,32 @@ const vi = {
   es3ShowKeyBtn: 'Hiện',
   es3HideKeyBtn: 'Ẩn',
   es3CopyKeyBtn: 'Copy',
+
+  // Steam Library Scanner
+  scanSteamBtn: 'Quét game từ Steam Library',
+  steamPanelTitle: 'Quét game Unity từ thư viện Steam (Valve)',
+  steamScanning: 'Đang quét các thư mục Steam Library...',
+  steamNotFound: 'Không tự động tìm thấy thư mục cài đặt Steam trên máy. Hãy bấm "Chọn thư mục Steam" và trỏ tới thư mục Steam hoặc SteamLibrary (có chứa thư mục steamapps).',
+  steamNoUnityGames: 'Đã tìm thấy thư viện Steam nhưng không phát hiện game Unity nào đang cài đặt.',
+  steamBrowseDirBtn: 'Chọn thư mục Steam',
+  steamAddBtn: 'Thêm vào thư viện',
+  steamAddAllBtn: 'Thêm tất cả',
+  steamAddedBadge: 'Đã thêm',
+  steamLibrariesLabel: 'Thư viện Steam',
+  steamUnityFoundLabel: 'Game Unity tìm thấy',
+  steamLaunchViaSteam: 'Mở qua Steam (Hook)',
+  steamLaunchDirectTooltip: 'Chạy trực tiếp file .exe (không mở qua Steam)',
+  steamBadgeHint: 'Game từ Steam — chạy qua Steam Client để giữ Steamworks/Cloud mà vẫn tự kích hoạt hook dịch UniTrans.',
+  closeBtn: 'Đóng',
+
+  // About / Version / Author / Anti-Scam Notice
+  aboutSectionTitle: 'Thông tin phần mềm & Bản quyền',
+  aboutVersionLabel: 'Phiên bản',
+  aboutAuthorLabel: 'Tác giả',
+  aboutLicenseLabel: 'Giấy phép',
+  aboutOfficialGithub: 'Trang GitHub chính thức',
+  aboutFreeTitle: 'Phần mềm hoàn toàn miễn phí',
+  aboutScamWarning: 'Đây là công cụ hoàn toàn miễn phí. Nếu bạn phải trả tiền để mua tool này, bạn đã bị lừa đảo (scam)!',
 };
 
 export type I18nKey = keyof typeof vi;
@@ -418,6 +444,32 @@ const en: Dict = {
   es3ShowKeyBtn: 'Show',
   es3HideKeyBtn: 'Hide',
   es3CopyKeyBtn: 'Copy',
+
+  // Steam Library Scanner
+  scanSteamBtn: 'Scan Steam Library',
+  steamPanelTitle: 'Valve Steam Library Unity Game Scanner',
+  steamScanning: 'Scanning Valve Steam Library folders...',
+  steamNotFound: 'Could not auto-detect your Steam installation. Click "Browse Steam Folder" and select your Steam or SteamLibrary directory (containing steamapps).',
+  steamNoUnityGames: 'Steam libraries detected, but no installed Unity games were found.',
+  steamBrowseDirBtn: 'Browse Steam Folder',
+  steamAddBtn: 'Add to Library',
+  steamAddAllBtn: 'Add All',
+  steamAddedBadge: 'Added',
+  steamLibrariesLabel: 'Steam Libraries',
+  steamUnityFoundLabel: 'Unity Games Found',
+  steamLaunchViaSteam: 'Launch via Steam (Hook)',
+  steamLaunchDirectTooltip: 'Launch .exe directly (bypass Steam client)',
+  steamBadgeHint: 'Steam Library game — launches via Steam Client for Steamworks/Cloud compatibility while UniTrans hooks automatically.',
+  closeBtn: 'Close',
+
+  // About / Version / Author / Anti-Scam Notice
+  aboutSectionTitle: 'About & Credits',
+  aboutVersionLabel: 'Version',
+  aboutAuthorLabel: 'Author',
+  aboutLicenseLabel: 'License',
+  aboutOfficialGithub: 'Official GitHub',
+  aboutFreeTitle: '100% Free & Open-Source',
+  aboutScamWarning: 'This tool is completely free. If you paid money for this tool, you have been scammed!',
 };
 
 const zh: Dict = {
@@ -620,6 +672,32 @@ const zh: Dict = {
   es3ShowKeyBtn: '显示',
   es3HideKeyBtn: '隐藏',
   es3CopyKeyBtn: '复制',
+
+  // Steam Library Scanner
+  scanSteamBtn: '扫描 Steam 游戏库',
+  steamPanelTitle: 'Valve Steam 游戏库 Unity 游戏扫描器',
+  steamScanning: '正在扫描 Steam 游戏库目录...',
+  steamNotFound: '未能自动找到 Steam 安装目录。请点击「选择 Steam 目录」并选择包含 steamapps 的 Steam 或 SteamLibrary 文件夹。',
+  steamNoUnityGames: '已检测到 Steam 游戏库，但未发现已安装的 Unity 游戏。',
+  steamBrowseDirBtn: '选择 Steam 目录',
+  steamAddBtn: '添加到列表',
+  steamAddAllBtn: '全部添加',
+  steamAddedBadge: '已添加',
+  steamLibrariesLabel: 'Steam 游戏库',
+  steamUnityFoundLabel: '发现 Unity 游戏',
+  steamLaunchViaSteam: '通过 Steam 启动 (挂钩)',
+  steamLaunchDirectTooltip: '直接启动 .exe（不通过 Steam 客户端）',
+  steamBadgeHint: 'Steam 游戏 — 通过 Steam 客户端启动以保持 Steamworks/云存档正常，同时自动激活 UniTrans 翻译插件。',
+  closeBtn: '关闭',
+
+  // About / Version / Author / Anti-Scam Notice
+  aboutSectionTitle: '关于软件与版权信息',
+  aboutVersionLabel: '当前版本',
+  aboutAuthorLabel: '作者',
+  aboutLicenseLabel: '开源协议',
+  aboutOfficialGithub: '官方 GitHub 仓库',
+  aboutFreeTitle: '完全免费开源软件',
+  aboutScamWarning: '本工具完全免费。如果您是花钱购买的，说明您被骗了（Scam）！',
 };
 
 const ja: Dict = {
@@ -822,6 +900,32 @@ const ja: Dict = {
   es3ShowKeyBtn: '表示',
   es3HideKeyBtn: '隠す',
   es3CopyKeyBtn: 'コピー',
+
+  // Steam Library Scanner
+  scanSteamBtn: 'Steam ライブラリをスキャン',
+  steamPanelTitle: 'Valve Steam ライブラリ Unity ゲーム検出',
+  steamScanning: 'Steam ライブラリフォルダをスキャン中...',
+  steamNotFound: 'Steam のインストール先を自動検出できませんでした。「Steam フォルダを選択」から steamapps を含むフォルダを指定してください。',
+  steamNoUnityGames: 'Steam ライブラリを検出しましたが、インストール済みの Unity ゲームは見つかりませんでした。',
+  steamBrowseDirBtn: 'Steam フォルダを選択',
+  steamAddBtn: 'ライブラリに追加',
+  steamAddAllBtn: 'すべて追加',
+  steamAddedBadge: '追加済み',
+  steamLibrariesLabel: 'Steam ライブラリ',
+  steamUnityFoundLabel: '検出 Unity ゲーム',
+  steamLaunchViaSteam: 'Steam 経由で起動 (フック)',
+  steamLaunchDirectTooltip: 'Steam を経由せず .exe を直接起動',
+  steamBadgeHint: 'Steam ゲーム — Steam クライアント経由で Steamworks・クラウドを維持したまま UniTrans が自動でフックします。',
+  closeBtn: '閉じる',
+
+  // About / Version / Author / Anti-Scam Notice
+  aboutSectionTitle: 'バージョン情報・クレジット',
+  aboutVersionLabel: 'バージョン',
+  aboutAuthorLabel: '作者',
+  aboutLicenseLabel: 'ライセンス',
+  aboutOfficialGithub: '公式 GitHub',
+  aboutFreeTitle: '完全無料・オープンソース',
+  aboutScamWarning: 'このツールは完全無料です。お金を払って購入した場合は詐欺（Scam）に遭っています！',
 };
 
 export const DICTIONARIES: Record<UiLanguage, Dict> = { en, vi, zh, ja };

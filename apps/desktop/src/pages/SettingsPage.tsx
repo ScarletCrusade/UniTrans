@@ -1,10 +1,24 @@
 import React, { useEffect, useState } from 'react';
-import { Save, Zap, CheckCircle2, XCircle, RefreshCw, Globe, Cpu, Sparkles, ListFilter, Info } from 'lucide-react';
-import { AppSettings, TranslationProviderId } from '../../shared/types';
+import {
+  Save,
+  Zap,
+  CheckCircle2,
+  XCircle,
+  RefreshCw,
+  Globe,
+  Cpu,
+  Sparkles,
+  ListFilter,
+  Info,
+  ShieldAlert,
+  ExternalLink,
+} from 'lucide-react';
+import { AppMetaInfo, AppSettings, TranslationProviderId } from '../../shared/types';
 import { I18nKey, useI18n } from '../i18n/translations';
 
 interface Props {
   settings: AppSettings;
+  appInfo: AppMetaInfo;
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
@@ -29,7 +43,7 @@ const PROVIDER_META: Array<{
   { id: 'sakura', name: 'SakuraLLM (VN / LN)', groupKey: 'groupLocalAi', needsKey: false, needsBaseUrl: true, needsModel: true, hintKey: 'hintSakura' },
 ];
 
-export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNotify }) => {
+export const SettingsPage: React.FC<Props> = ({ settings, appInfo, onSaveSettings, onNotify }) => {
   const { t, lang } = useI18n();
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [testing, setTesting] = useState(false);
@@ -377,6 +391,46 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSaveSettings, onNoti
             className="input-dark text-xs leading-relaxed"
           />
         )}
+      </div>
+
+      {/* About, Version, Author & Anti-Scam Free Notice */}
+      <div className="glass-card rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-sm font-bold text-white flex items-center gap-2">
+            <Info className="h-4 w-4 text-accent-400" />
+            {t('aboutSectionTitle')}
+          </h2>
+          <button
+            onClick={() => window.unitrans?.openExternal?.(appInfo.repoUrl)}
+            className="btn-secondary text-xs py-1.5"
+          >
+            <ExternalLink className="h-3.5 w-3.5 text-accent-400" />
+            {t('aboutOfficialGithub')}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="rounded-lg border border-slate-800 bg-surface-950/70 p-3">
+            <div className="text-slate-400">{t('aboutVersionLabel')}</div>
+            <div className="mt-1 font-mono text-sm font-bold text-accent-300">v{appInfo.version}</div>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-surface-950/70 p-3">
+            <div className="text-slate-400">{t('aboutAuthorLabel')}</div>
+            <div className="mt-1 text-sm font-bold text-white">{appInfo.author}</div>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-surface-950/70 p-3">
+            <div className="text-slate-400">{t('aboutLicenseLabel')}</div>
+            <div className="mt-1 text-sm font-semibold text-emerald-300">MIT • {t('aboutFreeTitle')}</div>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex items-start gap-2.5 text-xs text-amber-100">
+          <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+          <div className="leading-relaxed">
+            <div className="font-bold text-amber-300">{t('aboutFreeTitle')}</div>
+            <div className="mt-0.5">{t('aboutScamWarning')}</div>
+          </div>
+        </div>
       </div>
     </div>
   );

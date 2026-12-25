@@ -56,9 +56,39 @@ export interface UnityGameProfile {
   hasExistingBepInEx: boolean;
   hasUniTransPlugin: boolean;
   hasXUnityConflict: boolean;
+  steamAppId?: string;
   lastPlayed?: string;
   addedAt: string;
   runtimeConfig: GameRuntimeConfig;
+}
+
+export interface SteamUnityGameCandidate {
+  appId: string;
+  name: string;
+  installDir: string;
+  libraryPath: string;
+  exePath: string;
+  gameDir: string;
+  backend: UnityBackend;
+  arch: CpuArch;
+  unityVersion: string;
+  companyName: string;
+  productName: string;
+  alreadyAdded: boolean;
+}
+
+export interface SteamScanResult {
+  steamFound: boolean;
+  steamRoots: string[];
+  libraries: string[];
+  totalSteamApps: number;
+  games: SteamUnityGameCandidate[];
+}
+
+export interface AppMetaInfo {
+  version: string;
+  author: string;
+  repoUrl: string;
 }
 
 export interface ProviderConfig {

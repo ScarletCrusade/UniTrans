@@ -12,8 +12,18 @@ import {
   Sparkles,
   FileArchive,
   RefreshCw,
+  Search,
+  Plus,
+  X,
+  ExternalLink,
 } from 'lucide-react';
-import { ConnectedGameStatus, RuntimeStatusInfo, UnityGameProfile } from '../../shared/types';
+import {
+  ConnectedGameStatus,
+  RuntimeStatusInfo,
+  SteamScanResult,
+  SteamUnityGameCandidate,
+  UnityGameProfile,
+} from '../../shared/types';
 import { useI18n } from '../i18n/translations';
 
 interface Props {
@@ -41,19 +51,89 @@ export const LibraryPage: React.FC<Props> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [busyGameId, setBusyGameId] = useState<string | null>(null);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [steamOpen, setSteamOpen] = useState(false);
+  const [steamScanning, setSteamScanning] = useState(false);
+  const [steamScanResult, setSteamScanResult] = useState<SteamScanResult | null>(null);
+  const [customSteamDirs, setCustomSteamDirs] = useState<string[]>([]);
 
-  const handleAddExe = async (exePath: string) => {
+  const handleAddExe = async (exePath: string, steamMeta?: { appId?: string; name?: string }) => {
     if (!exePath) return;
     try {
-      const res = await window.unitrans.addGame(exePath);
+      const res = await window.unitrans.addGame(exePath, steamMeta);
       onGamesChanged(res.games);
       onSelectGame(res.profile.id);
+      setSteamScanResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              games: prev.games.map((g) =>
+                g.exePath.toLowerCase() === res.profile.exePath.toLowerCase()
+                  ? { ...g, alreadyAdded: true }
+                  : g
+              ),
+            }
+          : prev
+      );
       onNotify(
-        `Added "${res.profile.name}" (${res.profile.backend.toUpperCase()} ${res.profile.arch}, Unity ${res.profile.unityVersion})`,
+        `Added "${res.profile.name}" (${res.profile.backend.toUpperCase()} ${res.profile.arch}, Unity ${res.profile.unityVersion}${res.profile.steamAppId ? `, Steam #${res.profile.steamAppId}` : ''})`,
         'success'
       );
     } catch (err: any) {
       onNotify(err?.message || 'Failed to detect Unity game.', 'error');
+    }
+  };
+
+  const handleScanSteam = async (extraDirs: string[] = customSteamDirs) => {
+    setSteamOpen(true);
+    setSteamScanning(true);
+    try {
+      const res: SteamScanResult = await window.unitrans.scanSteamGames(extraDirs);
+      setSteamScanResult(res);
+      if (res.games.length > 0) {
+        onNotify(`Steam Library: found ${res.games.length} Unity game(s) across ${res.libraries.length} library folder(s).`, 'success');
+      } else if (res.steamFound) {
+        onNotify(`Scanned ${res.libraries.length} Steam library folder(s): no Unity games installed.`, 'info');
+      } else {
+        onNotify('Steam installation not auto-detected. Use Browse Steam Folder to select it manually.', 'info');
+      }
+    } catch (err: any) {
+      onNotify(err?.message || 'Steam scan failed.', 'error');
+    } finally {
+      setSteamScanning(false);
+    }
+  };
+
+  const handlePickCustomSteamDir = async () => {
+    const dir = await window.unitrans.pickSteamDir();
+    if (!dir) return;
+    const nextDirs = Array.from(new Set([...customSteamDirs, dir]));
+    setCustomSteamDirs(nextDirs);
+    await handleScanSteam(nextDirs);
+  };
+
+  const handleAddSteamCandidate = async (cand: SteamUnityGameCandidate) => {
+    await handleAddExe(cand.exePath, { appId: cand.appId, name: cand.name });
+  };
+
+  const handleAddAllSteamGames = async () => {
+    if (!steamScanResult) return;
+    const toAdd = steamScanResult.games.filter((g) => !g.alreadyAdded);
+    let added = 0;
+    for (const cand of toAdd) {
+      try {
+        const res = await window.unitrans.addGame(cand.exePath, { appId: cand.appId, name: cand.name });
+        onGamesChanged(res.games);
+        if (added === 0) onSelectGame(res.profile.id);
+        added++;
+      } catch {
+        // skip invalid
+      }
+    }
+    if (added > 0) {
+      setSteamScanResult((prev) =>
+        prev ? { ...prev, games: prev.games.map((g) => ({ ...g, alreadyAdded: true })) } : prev
+      );
+      onNotify(`Added ${added} Steam Unity game(s) to your library!`, 'success');
     }
   };
 
@@ -75,13 +155,17 @@ export const LibraryPage: React.FC<Props> = ({
     await handleAddExe(filePath);
   };
 
-  const handleLaunch = async (game: UnityGameProfile) => {
+  const handleLaunch = async (game: UnityGameProfile, directExe = false) => {
     setBusyGameId(game.id);
     try {
-      const res = await window.unitrans.deployAndLaunch(game.id);
+      const res = await window.unitrans.deployAndLaunch(game.id, { directExe });
       onGamesChanged(res.games);
       onSelectGame(game.id);
-      onNotify(`Launched "${game.name}" (PID ${res.pid}). Waiting for IPC connection...`, 'success');
+      if (res.launchMode === 'steam') {
+        onNotify(`Launching "${game.name}" via Valve Steam (AppID ${game.steamAppId}). Waiting for IPC connection...`, 'success');
+      } else {
+        onNotify(`Launched "${game.name}" (PID ${res.pid}). Waiting for IPC connection...`, 'success');
+      }
     } catch (err: any) {
       onNotify(err?.message || 'Launch failed.', 'error');
     } finally {
@@ -163,13 +247,130 @@ export const LibraryPage: React.FC<Props> = ({
         </div>
         <h2 className="text-lg font-semibold text-white">{t('dropTitle')}</h2>
         <p className="mt-1 text-sm text-slate-400">{t('dropSubtitle')}</p>
-        <div className="mt-4 flex items-center justify-center gap-3">
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
           <button onClick={handleBrowse} className="btn-primary">
             <Upload className="h-4 w-4" />
             {t('pickExeBtn')}
           </button>
+          <button
+            disabled={steamScanning}
+            onClick={() => handleScanSteam()}
+            className="inline-flex items-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/15 px-4 py-2 text-sm font-semibold text-sky-200 hover:bg-sky-500/25 hover:border-sky-400 transition disabled:opacity-50"
+          >
+            {steamScanning ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4 text-sky-300" />}
+            {t('scanSteamBtn')}
+          </button>
         </div>
       </div>
+
+      {/* Steam Library Unity Scanner Results Panel */}
+      {steamOpen && (
+        <div className="glass-card rounded-2xl border border-sky-500/40 bg-sky-950/15 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <span className="rounded bg-sky-500/25 border border-sky-400/40 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+                  STEAM
+                </span>
+                {t('steamPanelTitle')}
+              </h3>
+              {steamScanResult && !steamScanning && (
+                <p className="mt-1 text-xs text-slate-400">
+                  {t('steamLibrariesLabel')}: <b className="text-slate-200">{steamScanResult.libraries.length}</b> •{' '}
+                  {t('steamUnityFoundLabel')}: <b className="text-sky-300">{steamScanResult.games.length}</b>
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button onClick={handlePickCustomSteamDir} className="btn-secondary text-xs py-1.5">
+                <FolderOpen className="h-3.5 w-3.5 text-sky-400" />
+                {t('steamBrowseDirBtn')}
+              </button>
+              <button disabled={steamScanning} onClick={() => handleScanSteam()} className="btn-secondary text-xs py-1.5">
+                <RefreshCw className={`h-3.5 w-3.5 ${steamScanning ? 'animate-spin' : ''}`} />
+                {t('rescanBtn')}
+              </button>
+              {steamScanResult && steamScanResult.games.some((g) => !g.alreadyAdded) && (
+                <button onClick={handleAddAllSteamGames} className="btn-primary text-xs py-1.5">
+                  <Plus className="h-3.5 w-3.5" />
+                  {t('steamAddAllBtn')} ({steamScanResult.games.filter((g) => !g.alreadyAdded).length})
+                </button>
+              )}
+              <button
+                onClick={() => setSteamOpen(false)}
+                className="btn-secondary px-2 py-1.5 text-xs"
+                title={t('closeBtn')}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {steamScanning ? (
+            <div className="flex items-center justify-center gap-2 py-8 text-xs text-sky-200">
+              <RefreshCw className="h-4 w-4 animate-spin" />
+              {t('steamScanning')}
+            </div>
+          ) : steamScanResult && !steamScanResult.steamFound ? (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-xs text-amber-200">
+              {t('steamNotFound')}
+            </div>
+          ) : steamScanResult && steamScanResult.games.length === 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-surface-950/60 p-4 text-xs text-slate-400">
+              {t('steamNoUnityGames')}
+            </div>
+          ) : steamScanResult ? (
+            <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+              {steamScanResult.games.map((cand) => (
+                <div
+                  key={`${cand.appId}-${cand.exePath}`}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-surface-950/75 px-4 py-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-sm text-white truncate">{cand.name}</span>
+                      <span className="rounded bg-sky-500/20 border border-sky-500/35 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-300">
+                        Steam #{cand.appId}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                          cand.backend === 'il2cpp'
+                            ? 'bg-sky-500/20 text-sky-300'
+                            : 'bg-emerald-500/20 text-emerald-300'
+                        }`}
+                      >
+                        {cand.backend} {cand.arch}
+                      </span>
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                        Unity {cand.unityVersion}
+                      </span>
+                    </div>
+                    <p className="mt-1 truncate font-mono text-[11px] text-slate-500" title={cand.exePath}>
+                      {cand.exePath}
+                    </p>
+                  </div>
+
+                  {cand.alreadyAdded ? (
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {t('steamAddedBadge')}
+                    </span>
+                  ) : (
+                    <button
+                      onClick={() => handleAddSteamCandidate(cand)}
+                      className="btn-primary text-xs py-1.5"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {t('steamAddBtn')}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      )}
 
       {/* Game Cards List */}
       <div className="space-y-3">
@@ -204,6 +405,14 @@ export const LibraryPage: React.FC<Props> = ({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <h4 className="truncate text-base font-bold text-white">{game.name}</h4>
+                        {game.steamAppId && (
+                          <span
+                            title={t('steamBadgeHint')}
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-400/40 bg-sky-500/20 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-200"
+                          >
+                            STEAM #{game.steamAppId}
+                          </span>
+                        )}
                         <span
                           className={`rounded-md px-2 py-0.5 text-xs font-semibold uppercase ${
                             game.backend === 'il2cpp'
@@ -295,12 +504,27 @@ export const LibraryPage: React.FC<Props> = ({
                     <div className="flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
                       <button
                         disabled={isBusy}
-                        onClick={() => handleLaunch(game)}
+                        onClick={() => handleLaunch(game, false)}
                         className="btn-primary"
                       >
                         {isBusy ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-                        {game.hasUniTransPlugin ? t('launchHooked') : t('installAndLaunch')}
+                        {game.steamAppId
+                          ? t('steamLaunchViaSteam')
+                          : game.hasUniTransPlugin
+                          ? t('launchHooked')
+                          : t('installAndLaunch')}
                       </button>
+
+                      {game.steamAppId && (
+                        <button
+                          disabled={isBusy}
+                          onClick={() => handleLaunch(game, true)}
+                          className="btn-secondary px-2.5"
+                          title={t('steamLaunchDirectTooltip')}
+                        >
+                          <ExternalLink className="h-4 w-4 text-slate-300" />
+                        </button>
+                      )}
 
                       <button
                         onClick={() => window.unitrans.openFolder(game.gameDir)}

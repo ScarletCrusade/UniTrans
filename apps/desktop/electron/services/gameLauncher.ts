@@ -229,7 +229,17 @@ export class GameLauncherService {
     return { deployedDll: path.join(targetPluginDir, pluginDllName) };
   }
 
-  public launchGame(game: UnityGameProfile): { pid: number } {
+  public markGameLaunched(gameId: string): void {
+    const games = this.store.getGames();
+    const match = games.find((g) => g.id === gameId);
+    if (match) {
+      match.lastPlayed = new Date().toISOString();
+      match.hasUniTransPlugin = true;
+      this.store.saveGames(games);
+    }
+  }
+
+  public launchGame(game: UnityGameProfile): { pid: number; launchMode: 'direct' } {
     if (!fs.existsSync(game.exePath)) {
       throw new Error(`Không tìm thấy file game: ${game.exePath}`);
     }
@@ -240,16 +250,8 @@ export class GameLauncherService {
     });
     child.unref();
 
-    // Update lastPlayed timestamp
-    const games = this.store.getGames();
-    const match = games.find((g) => g.id === game.id);
-    if (match) {
-      match.lastPlayed = new Date().toISOString();
-      match.hasUniTransPlugin = true;
-      this.store.saveGames(games);
-    }
-
-    return { pid: child.pid || 0 };
+    this.markGameLaunched(game.id);
+    return { pid: child.pid || 0, launchMode: 'direct' };
   }
 
   /**
