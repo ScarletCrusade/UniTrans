@@ -18,14 +18,54 @@ export interface BatchItemOutput {
   translated: string;
 }
 
-const LANG_NAMES: Record<string, string> = {
+export const LANG_NAMES: Record<string, string> = {
   ja: 'Japanese',
-  vi: 'Vietnamese',
   en: 'English',
-  zh: 'Chinese (Simplified)',
+  vi: 'Vietnamese',
+  th: 'Thai',
+  id: 'Indonesian (Bahasa Indonesia)',
+  ms: 'Malay (Bahasa Melayu)',
+  tl: 'Filipino (Tagalog)',
+  my: 'Burmese (Myanmar)',
+  km: 'Khmer (Cambodian)',
+  lo: 'Lao',
   ko: 'Korean',
+  ru: 'Russian',
+  pt: 'Portuguese',
+  zh: 'Chinese (Simplified)',
   auto: 'Auto-detected source language',
 };
+
+export function mapGoogleLangCode(lang: string): string {
+  const norm = (lang || 'auto').trim().toLowerCase();
+  if (norm === 'zh' || norm === 'zh-cn') return 'zh-CN';
+  if (norm === 'zh-tw' || norm === 'zh-hant') return 'zh-TW';
+  if (norm === 'fil') return 'tl';
+  return norm;
+}
+
+export function mapBingLangCode(lang: string): string {
+  const norm = (lang || '').trim().toLowerCase();
+  if (!norm || norm === 'auto') return 'auto-detect';
+  if (norm === 'zh' || norm === 'zh-cn') return 'zh-Hans';
+  if (norm === 'zh-tw' || norm === 'zh-hant') return 'zh-Hant';
+  if (norm === 'tl') return 'fil';
+  return norm;
+}
+
+const DEEPL_TARGET_MAP: Record<string, string> = {
+  en: 'EN-US',
+  vi: 'VI',
+  th: 'TH',
+  id: 'ID',
+  ko: 'KO',
+  ru: 'RU',
+  pt: 'PT-BR',
+  zh: 'ZH',
+  ja: 'JA',
+};
+
+const DEEPL_UNSUPPORTED = new Set(['ms', 'tl', 'my', 'km', 'lo']);
 
 const PROMPT_PRESETS: Record<string, string> = {
   r18_vn_vi: DEFAULT_R18_VN_VI_PROMPT,
@@ -168,10 +208,7 @@ export class TranslationHub {
   // 1. GOOGLE TRANSLATE FREE (No API Key — True Multi-Batch POST + Fast Fallback)
   // =========================================================================
   private mapGoogleLang(lang: string): string {
-    const norm = (lang || 'auto').trim().toLowerCase();
-    if (norm === 'zh') return 'zh-CN';
-    if (norm === 'zh-tw' || norm === 'zh-hant') return 'zh-TW';
-    return norm;
+    return mapGoogleLangCode(lang);
   }
 
   private async translateWithGoogleFree(
@@ -321,11 +358,7 @@ export class TranslationHub {
   }
 
   private mapBingLang(lang: string): string {
-    const norm = (lang || '').trim().toLowerCase();
-    if (!norm || norm === 'auto') return 'auto-detect';
-    if (norm === 'zh' || norm === 'zh-cn') return 'zh-Hans';
-    if (norm === 'zh-tw' || norm === 'zh-hant') return 'zh-Hant';
-    return norm;
+    return mapBingLangCode(lang);
   }
 
   private async translateSingleBingWeb(
@@ -430,16 +463,23 @@ export class TranslationHub {
       ? 'https://api-free.deepl.com/v2/translate'
       : (cfg.baseUrl?.replace(/\/+$/, '') || 'https://api.deepl.com/v2') + '/translate';
 
+    const targetCode = (settings.targetLang || 'vi').trim().toLowerCase();
+    if (DEEPL_UNSUPPORTED.has(targetCode)) {
+      throw new Error(
+        `DeepL API chưa hỗ trợ ngôn ngữ đích "${LANG_NAMES[targetCode] || targetCode}". Hãy chuyển sang Google Translate Free, Bing/Edge Free, Gemini, OpenAI, Claude hoặc Ollama.`
+      );
+    }
+
     const preppedList = items.map((it) => applyPreGlossary(it.masked, glossary));
-    const targetMap: Record<string, string> = { vi: 'VI', en: 'EN-US', zh: 'ZH', ko: 'KO', ja: 'JA' };
-    const targetLang = targetMap[settings.targetLang] || settings.targetLang.toUpperCase();
+    const targetLang = DEEPL_TARGET_MAP[targetCode] || targetCode.toUpperCase();
 
     const payload: Record<string, any> = {
       text: preppedList.map((p) => p.text),
       target_lang: targetLang,
     };
-    if (settings.sourceLang && settings.sourceLang !== 'auto') {
-      payload.source_lang = settings.sourceLang.toUpperCase();
+    const sourceCode = (settings.sourceLang || 'auto').trim().toLowerCase();
+    if (sourceCode && sourceCode !== 'auto' && !DEEPL_UNSUPPORTED.has(sourceCode)) {
+      payload.source_lang = sourceCode === 'zh-cn' || sourceCode === 'zh-tw' ? 'ZH' : sourceCode.toUpperCase();
     }
 
     const resp = await fetchWithTimeout(
@@ -706,15 +746,27 @@ export function importExternalTranslations(
 // PROMPT & PARSING HELPERS
 // =========================================================================
 export function buildLlmSystemPrompt(settings: AppSettings, glossary: GlossaryRule[]): string {
-  const basePrompt =
-    settings.promptPreset === 'custom' && settings.customPrompt?.trim()
-      ? settings.customPrompt.trim()
-      : PROMPT_PRESETS[settings.promptPreset] || DEFAULT_R18_VN_VI_PROMPT;
+  const srcCode = (settings.sourceLang || 'ja').trim().toLowerCase();
+  const tgtCode = (settings.targetLang || 'vi').trim().toLowerCase();
+  const src = LANG_NAMES[srcCode] || settings.sourceLang;
+  const tgt = LANG_NAMES[tgtCode] || settings.targetLang;
 
-  const src = LANG_NAMES[settings.sourceLang] || settings.sourceLang;
-  const tgt = LANG_NAMES[settings.targetLang] || settings.targetLang;
+  let basePrompt: string;
+  if (settings.promptPreset === 'custom' && settings.customPrompt?.trim()) {
+    basePrompt = settings.customPrompt.trim();
+  } else if (settings.promptPreset === 'literal') {
+    basePrompt = PROMPT_PRESETS.literal;
+  } else if (settings.promptPreset === 'r18_vn_vi' && tgtCode !== 'vi') {
+    basePrompt = `You are an expert Visual Novel & RPG game localizer translating into natural, expressive ${tgt}. Preserve full emotional tone and mature/R18 nuances from the source without censoring or softening them. Strictly keep all [[T0]], [[T1]], {0}, %s, and \\n tokens unchanged. Keep UI/menu buttons concise so they fit game widgets. Return ONLY valid JSON.`;
+  } else if (settings.promptPreset === 'natural_vi' && tgtCode !== 'vi') {
+    basePrompt = `You are a professional game localizer translating into natural, fluent ${tgt}. Strictly keep all [[T0]], [[T1]], {0}, %s, and \\n tokens unchanged. Keep UI/menu labels concise. Return ONLY valid JSON.`;
+  } else if (settings.promptPreset === 'natural_en' && tgtCode !== 'en') {
+    basePrompt = `You are an expert Visual Novel & RPG localizer translating into natural, vivid ${tgt}. Do not censor mature/R18 content from the source. Preserve all [[T0]], [[T1]], {0}, %s, and \\n tokens strictly. Keep UI/menu buttons concise. Return ONLY valid JSON.`;
+  } else {
+    basePrompt = PROMPT_PRESETS[settings.promptPreset] || DEFAULT_R18_VN_VI_PROMPT;
+  }
 
-  let prompt = `${basePrompt}\n\nSource language: ${src}\nTarget language: ${tgt}`;
+  let prompt = `${basePrompt}\n\nSource language: ${src}\nTarget language: ${tgt}\nIMPORTANT: Write every translated value strictly in ${tgt}.`;
   if (glossary.length > 0) {
     const lines = glossary
       .slice(0, 60)

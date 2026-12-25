@@ -7,14 +7,18 @@ import net from 'net';
 import { detectUnityGame } from '../electron/services/unityDetector';
 import {
   applyPreGlossary,
+  buildLlmSystemPrompt,
   exportMToolManualTransJson,
   importExternalTranslations,
+  LANG_NAMES,
+  mapBingLangCode,
+  mapGoogleLangCode,
   parseGoogleMultiBatchResponse,
   parseLlmBatchResponse,
   restorePostGlossary,
   TranslationHub,
 } from '../electron/services/translationHub';
-import { DICTIONARIES } from '../src/i18n/translations';
+import { DICTIONARIES, UI_LANGUAGE_OPTIONS } from '../src/i18n/translations';
 import {
   ensureUnmaskedRichText,
   isCorruptedCachedTranslation,
@@ -274,14 +278,39 @@ describe('Translation Hub Helpers (Glossary, LLM JSON Parser, MTool Import/Expor
     expect(cleaned[mixed]?.translated).toBe(restored);
   });
 
-  it('has complete 4-language UI dictionaries (en, vi, zh, ja)', () => {
+  it('has complete 14-language UI dictionaries (ASEAN + KO/RU/PT/EN/ZH/JA) & translation language mappings', () => {
+    const allLangs = ['en', 'vi', 'th', 'id', 'ms', 'tl', 'my', 'km', 'lo', 'ko', 'ru', 'pt', 'zh', 'ja'] as const;
+    expect(UI_LANGUAGE_OPTIONS.map((o) => o.code).sort()).toEqual([...allLangs].sort());
+
     const baseKeys = Object.keys(DICTIONARIES.en).sort();
-    for (const lang of ['vi', 'zh', 'ja'] as const) {
+    for (const lang of allLangs) {
       expect(Object.keys(DICTIONARIES[lang]).sort()).toEqual(baseKeys);
+      expect(LANG_NAMES[lang]).toBeTruthy();
       for (const k of baseKeys) {
         expect((DICTIONARIES[lang] as Record<string, string>)[k].trim().length).toBeGreaterThan(0);
       }
     }
+
+    // Verify provider-specific language code mappings (e.g. Tagalog tl vs Bing fil, Chinese zh-CN vs zh-Hans)
+    expect(mapGoogleLangCode('tl')).toBe('tl');
+    expect(mapGoogleLangCode('zh')).toBe('zh-CN');
+    expect(mapGoogleLangCode('th')).toBe('th');
+    expect(mapGoogleLangCode('ru')).toBe('ru');
+    expect(mapGoogleLangCode('pt')).toBe('pt');
+    expect(mapBingLangCode('tl')).toBe('fil');
+    expect(mapBingLangCode('zh')).toBe('zh-Hans');
+    expect(mapBingLangCode('auto')).toBe('auto-detect');
+
+    // Verify AI system prompt adapts cleanly when targetLang is non-Vietnamese (e.g. Russian/Thai/Korean/Portuguese)
+    const fakeSettings: any = {
+      sourceLang: 'ja',
+      targetLang: 'ru',
+      promptPreset: 'r18_vn_vi',
+      customPrompt: '',
+    };
+    const ruPrompt = buildLlmSystemPrompt(fakeSettings, []);
+    expect(ruPrompt).toContain('Russian');
+    expect(ruPrompt).not.toContain('tiếng Việt');
   });
 
   it('exports and imports MTool ManualTransFile.json and XUnity .txt', () => {

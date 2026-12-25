@@ -135,6 +135,77 @@ namespace UniTrans.Core.Translation
             return false;
         }
 
+        public static bool ContainsThai(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c >= '\u0E00' && c <= '\u0E7F') return true;
+            }
+            return false;
+        }
+
+        public static bool ContainsLao(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c >= '\u0E80' && c <= '\u0EFF') return true;
+            }
+            return false;
+        }
+
+        public static bool ContainsKhmer(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if ((c >= '\u1780' && c <= '\u17FF') || (c >= '\u19E0' && c <= '\u19FF')) return true;
+            }
+            return false;
+        }
+
+        public static bool ContainsMyanmar(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if ((c >= '\u1000' && c <= '\u109F') || (c >= '\uAA60' && c <= '\uAA7F')) return true;
+            }
+            return false;
+        }
+
+        public static bool ContainsCyrillic(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if ((c >= '\u0400' && c <= '\u04FF') || (c >= '\u0500' && c <= '\u052F')) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Returns true if translated text contains non-ASCII glyphs (Vietnamese, Portuguese accents,
+        /// Cyrillic, Thai, Lao, Khmer, Myanmar, Korean, CJK) that commonly miss glyphs in default game fonts.
+        /// </summary>
+        public static bool NeedsUnicodeFontFallback(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c >= 0x00C0 && char.IsLetter(c))
+                    return true;
+            }
+            return false;
+        }
+
         public static bool ContainsUnrestoredTokens(string text)
         {
             return !string.IsNullOrEmpty(text) && TokenRestoreRegex.IsMatch(text);
@@ -175,12 +246,25 @@ namespace UniTrans.Core.Translation
             string src = (sourceLang ?? "ja").Trim().ToLowerInvariant();
             string tgt = (targetLang ?? "vi").Trim().ToLowerInvariant();
 
-            // Skip if text is already clearly in target language
-            if (tgt == "vi" && ContainsVietnameseDiacritics(visible))
+            if (src != "auto" && src == tgt)
+                return false;
+
+            // Skip if text is already clearly in the target language's native script
+            if (tgt == "vi" && ContainsVietnameseDiacritics(visible) && src != "vi")
                 return false;
             if (tgt == "ko" && ContainsKorean(visible) && src != "ko")
                 return false;
             if (tgt == "ja" && ContainsKana(visible) && src != "ja")
+                return false;
+            if (tgt == "th" && ContainsThai(visible) && src != "th")
+                return false;
+            if (tgt == "lo" && ContainsLao(visible) && src != "lo")
+                return false;
+            if (tgt == "km" && ContainsKhmer(visible) && src != "km")
+                return false;
+            if (tgt == "my" && ContainsMyanmar(visible) && src != "my")
+                return false;
+            if (tgt == "ru" && ContainsCyrillic(visible) && src != "ru")
                 return false;
 
             if (src == "ja" && !translateNonJapanese)
@@ -192,20 +276,35 @@ namespace UniTrans.Core.Translation
             if (src == "ko")
                 return ContainsKorean(visible);
 
-            if (src == "en")
+            if (src == "th")
+                return ContainsThai(visible);
+
+            if (src == "lo")
+                return ContainsLao(visible);
+
+            if (src == "km")
+                return ContainsKhmer(visible);
+
+            if (src == "my")
+                return ContainsMyanmar(visible);
+
+            if (src == "ru")
+                return ContainsCyrillic(visible);
+
+            if (src == "en" || src == "id" || src == "ms" || src == "tl" || src == "pt" || src == "vi")
             {
-                if (tgt == "en") return false;
-                if (!ContainsAsciiLetters(visible)) return false;
-                // Skip single-char abbreviations like "X", "A", "B" or short numeric codes like "Lv.5", "HP", "MP", "FPS"
+                if (!ContainsAsciiLetters(visible) && !HasNonAsciiLetters(visible)) return false;
                 if (visible.Length < 2) return false;
                 return true;
             }
 
-            // "auto" (or any other language code like fr/de/ru/th/etc.)
-            if (ContainsJapanese(visible) || ContainsKorean(visible) || ContainsCjk(visible))
+            // "auto" (or any other language code)
+            if (ContainsJapanese(visible) || ContainsKorean(visible) || ContainsCjk(visible) ||
+                ContainsThai(visible) || ContainsLao(visible) || ContainsKhmer(visible) ||
+                ContainsMyanmar(visible) || ContainsCyrillic(visible))
                 return true;
 
-            // For non-CJK scripts in auto mode (English, Russian, European, etc.):
+            // For pure-ASCII Latin text in auto mode:
             if (tgt == "en" && !HasNonAsciiLetters(visible))
                 return false; // Avoid sending English text when target is already English
 

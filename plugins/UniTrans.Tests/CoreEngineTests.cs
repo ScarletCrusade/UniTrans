@@ -343,6 +343,25 @@ namespace UniTrans.Tests
             // Chinese -> English
             Assert.True(RichTextProcessor.ShouldTranslate("开始游戏", "zh", true, "en"));
 
+            // ASEAN + Russian + Portuguese scripts (Source & Target skip-already-translated checks)
+            Assert.True(RichTextProcessor.ShouldTranslate("สวัสดีครับ", "th", true, "en"));
+            Assert.False(RichTextProcessor.ShouldTranslate("สวัสดีครับ", "ja", true, "th"));
+            Assert.True(RichTextProcessor.ShouldTranslate("ສະບາຍດີ", "lo", true, "en"));
+            Assert.False(RichTextProcessor.ShouldTranslate("ສະບາຍດີ", "ja", true, "lo"));
+            Assert.True(RichTextProcessor.ShouldTranslate("សួស្តី", "km", true, "en"));
+            Assert.False(RichTextProcessor.ShouldTranslate("សួស្តី", "ja", true, "km"));
+            Assert.True(RichTextProcessor.ShouldTranslate("မင်္ဂလာပါ", "my", true, "en"));
+            Assert.False(RichTextProcessor.ShouldTranslate("မင်္ဂလာပါ", "ja", true, "my"));
+            Assert.True(RichTextProcessor.ShouldTranslate("Привет мир", "ru", true, "en"));
+            Assert.False(RichTextProcessor.ShouldTranslate("Привет мир", "ja", true, "ru"));
+            Assert.True(RichTextProcessor.ShouldTranslate("Configurações", "pt", true, "en"));
+            Assert.True(RichTextProcessor.ShouldTranslate("Pengaturan", "id", true, "en"));
+            Assert.True(RichTextProcessor.ShouldTranslate("Tetapan", "ms", true, "en"));
+            Assert.True(RichTextProcessor.ShouldTranslate("Mga Setting", "tl", true, "en"));
+            Assert.True(RichTextProcessor.NeedsUnicodeFontFallback("สวัสดี"));
+            Assert.True(RichTextProcessor.NeedsUnicodeFontFallback("Привет"));
+            Assert.True(RichTextProcessor.NeedsUnicodeFontFallback("Configurações"));
+
             // EnsureUnmasked restores leaked [[T0]] / [[T1]] tokens cleanly
             string rawOrig = "<color=#7bdb3b>ビーチ</color>にうつ伏せの男が、ゆっくりと目を開ける...";
             string leaked = "[[T0]]Một người đàn ông nằm úp mặt trên bãi biển [[T1]] từ từ mở mắt...";

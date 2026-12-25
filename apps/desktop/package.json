@@ -1,6 +1,7 @@
 {
   "name": "unitrans-desktop",
-  "version": "1.4.0",
+  "version": "1.5.0",
+  "author": "ScarletCrusade",
   "private": true,
   "description": "UniTrans Studio Desktop Launcher, Translator & Unity Managed Stat/Save Editor",
   "main": "dist-electron/electron/main.js",

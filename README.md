@@ -18,7 +18,7 @@
 
 ### Key Features
 - **Drag & Drop + Steam Library Auto-Detection:** Drop any Unity `Game.exe` or click **Scan Steam Library** to auto-detect installed Valve Steam Unity games across all Steam libraries. Automatically detects **Mono** vs **IL2CPP** (`x64`/`x86`) and sets up BepInEx cleanly without modifying original game files (includes 1-click **Clean Unhook**).
-- **Multi-Language UI:** Switch the app interface anytime between **English**, **Tiếng Việt**, **简体中文**, and **日本語**.
+- **14-Language UI & Translation Support:** Full native interface and real-time game translation (with automatic script-aware Windows font fallbacks for zero `□□□` boxes) across **English**, **Tiếng Việt**, **ไทย (Thai)**, **Bahasa Indonesia**, **Bahasa Melayu**, **Filipino (Tagalog)**, **မြန်မာ (Burmese)**, **ខ្មែរ (Khmer)**, **ລາວ (Lao)**, **한국어 (Korean)**, **Русский (Russian)**, **Português (Portuguese)**, **简体中文**, and **日本語**.
 - **9 Translation Engines:**
   - **Free (No API Key):** Google Translate, Bing/Edge Translate
   - **Cloud AI:** Gemini, OpenAI / OpenRouter / DeepSeek, Claude
@@ -56,7 +56,7 @@ npm run dist:exe       # Package standalone Windows .exe into release/
 
 ### Tính năng chính
 - **Kéo thả & tự nhận diện game Steam:** Kéo thả file `Game.exe` hoặc bấm **Quét game từ Steam Library** để tự tìm game Unity đã cài trên Steam (Valve) ở mọi ổ đĩa. Tự nhận diện **Mono** / **IL2CPP** (`x64`/`x86`) và cài plugin sạch không chạm file gốc (có nút **Gỡ Hook** 1 bấm).
-- **Giao diện đa ngôn ngữ:** Chuyển đổi tức thì giữa **English**, **Tiếng Việt**, **简体中文** và **日本語**.
+- **Hỗ trợ 14 ngôn ngữ (Giao diện & Dịch game):** Chuyển đổi tức thì giữa **Tiếng Việt**, **English**, toàn bộ khu vực **Đông Nam Á (ASEAN)** (**Thái Lan, Indonesia, Malaysia, Philippines, Myanmar, Campuchia/Khmer, Lào**), cùng **Hàn Quốc, Nga, Bồ Đào Nha, Trung Quốc, Nhật Bản** — kèm tự động vá font hệ thống theo từng hệ chữ (không lỗi ô vuông `□□□`).
 - **9 nguồn dịch linh hoạt:**
   - **Miễn phí không cần key:** Google Translate, Bing/Edge Translate
   - **AI Cloud API:** Gemini, OpenAI / OpenRouter / DeepSeek, Claude

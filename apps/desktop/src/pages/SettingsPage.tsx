@@ -131,11 +131,21 @@ export const SettingsPage: React.FC<Props> = ({ settings, appInfo, onSaveSetting
               onChange={(e) => setDraft({ ...draft, sourceLang: e.target.value })}
               className="input-dark"
             >
+              <option value="auto">{t('langAuto')}</option>
               <option value="ja">{t('langJa')}</option>
               <option value="en">{t('langEn')}</option>
               <option value="zh">{t('langZh')}</option>
               <option value="ko">{t('langKo')}</option>
-              <option value="auto">{t('langAuto')}</option>
+              <option value="ru">{t('langRu')}</option>
+              <option value="pt">{t('langPt')}</option>
+              <option value="vi">{t('langVi')}</option>
+              <option value="th">{t('langTh')}</option>
+              <option value="id">{t('langId')}</option>
+              <option value="ms">{t('langMs')}</option>
+              <option value="tl">{t('langTl')}</option>
+              <option value="my">{t('langMy')}</option>
+              <option value="km">{t('langKm')}</option>
+              <option value="lo">{t('langLo')}</option>
             </select>
           </div>
 
@@ -148,8 +158,17 @@ export const SettingsPage: React.FC<Props> = ({ settings, appInfo, onSaveSetting
             >
               <option value="vi">{t('langVi')}</option>
               <option value="en">{t('langEn')}</option>
-              <option value="zh">{t('langZh')}</option>
+              <option value="th">{t('langTh')}</option>
+              <option value="id">{t('langId')}</option>
+              <option value="ms">{t('langMs')}</option>
+              <option value="tl">{t('langTl')}</option>
+              <option value="my">{t('langMy')}</option>
+              <option value="km">{t('langKm')}</option>
+              <option value="lo">{t('langLo')}</option>
               <option value="ko">{t('langKo')}</option>
+              <option value="ru">{t('langRu')}</option>
+              <option value="pt">{t('langPt')}</option>
+              <option value="zh">{t('langZh')}</option>
               <option value="ja">{t('langJa')}</option>
             </select>
           </div>

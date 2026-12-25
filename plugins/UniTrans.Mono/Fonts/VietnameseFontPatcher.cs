@@ -9,18 +9,19 @@ using UniTrans.Core.Translation;
 namespace UniTrans.Mono.Fonts
 {
     /// <summary>
-    /// Dynamically builds OS/Unicode fallback fonts for Unity uGUI Text and TextMeshPro (TMP_FontAsset)
-    /// so Japanese Unity games render Vietnamese diacritics (ă, â, đ, ê, ô, ơ, ư + tone marks)
-    /// cleanly with zero blank tofu boxes (□□□), plus smart UI auto-fit sizing.
+    /// Dynamically builds script-aware OS/Unicode fallback fonts for Unity uGUI Text and TextMeshPro
+    /// (TMP_FontAsset) so Unity games render Vietnamese, Thai, Lao, Khmer, Burmese, Indonesian, Malay,
+    /// Filipino, Russian (Cyrillic), Korean, Portuguese, Chinese, and Japanese cleanly with zero tofu
+    /// boxes (□□□), plus smart UI auto-fit sizing.
     /// </summary>
     public sealed class VietnameseFontPatcher
     {
         private readonly Action<string> _log;
-        private Font _dynamicOsFont;
-        private object _dynamicTmpFontAsset;
-        private bool _tmpFallbackInitialized;
-        private bool _tmpGlobalPatched;
-        private readonly HashSet<int> _patchedTmpFonts = new HashSet<int>();
+        private readonly Dictionary<string, Font> _dynamicOsFonts = new Dictionary<string, Font>();
+        private readonly Dictionary<string, object> _dynamicTmpFontAssets = new Dictionary<string, object>();
+        private readonly HashSet<string> _tmpFallbackAttempted = new HashSet<string>();
+        private readonly HashSet<string> _tmpGlobalPatchedBuckets = new HashSet<string>();
+        private readonly HashSet<string> _patchedTmpFontKeys = new HashSet<string>();
 
         private Type _tmpFontAssetType;
         private Type _tmpSettingsType;
@@ -30,45 +31,88 @@ namespace UniTrans.Mono.Fonts
             _log = log;
         }
 
-        public Font GetOrCreateDynamicOsFont(string preferredName = "Segoe UI")
+        private static string ResolveScriptBucket(string targetLang, string text)
         {
-            if (_dynamicOsFont != null)
-                return _dynamicOsFont;
+            var tgt = (targetLang ?? "vi").Trim().ToLowerInvariant();
+            if (tgt == "th" || tgt == "lo" || tgt == "km" ||
+                RichTextProcessor.ContainsThai(text) ||
+                RichTextProcessor.ContainsLao(text) ||
+                RichTextProcessor.ContainsKhmer(text))
+                return "sea_brahmic";
+            if (tgt == "my" || RichTextProcessor.ContainsMyanmar(text))
+                return "myanmar";
+            if (tgt == "ko" || RichTextProcessor.ContainsKorean(text))
+                return "korean";
+            if (tgt == "zh" || tgt == "zh-cn" || tgt == "zh-tw")
+                return "chinese";
+            if (tgt == "ja" || RichTextProcessor.ContainsKana(text))
+                return "japanese";
+            return "default";
+        }
+
+        private static string[] GetOsFamiliesForBucket(string bucket, string preferredName)
+        {
+            switch (bucket)
+            {
+                case "sea_brahmic":
+                    return new[] { "Leelawadee UI", "Tahoma", "Segoe UI" };
+                case "myanmar":
+                    return new[] { "Myanmar Text", "Segoe UI" };
+                case "korean":
+                    return new[] { "Malgun Gothic", "Segoe UI" };
+                case "chinese":
+                    return new[] { "Microsoft YaHei", "SimHei", "Segoe UI" };
+                case "japanese":
+                    return new[] { "Yu Gothic", "Meiryo", "MS Gothic", "Segoe UI" };
+                default:
+                {
+                    var list = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(preferredName))
+                        list.Add(preferredName);
+                    list.Add("Segoe UI");
+                    list.Add("Tahoma");
+                    list.Add("Arial");
+                    list.Add("Noto Sans");
+                    return list.ToArray();
+                }
+            }
+        }
+
+        public Font GetOrCreateDynamicOsFont(string preferredName = "Segoe UI", string scriptBucket = "default")
+        {
+            string bucket = string.IsNullOrEmpty(scriptBucket) ? "default" : scriptBucket;
+            if (_dynamicOsFonts.TryGetValue(bucket, out var cached) && cached != null)
+                return cached;
 
             try
             {
-                var candidates = new List<string>();
-                if (!string.IsNullOrWhiteSpace(preferredName))
-                    candidates.Add(preferredName);
-                candidates.Add("Segoe UI");
-                candidates.Add("Tahoma");
-                candidates.Add("Arial");
-                candidates.Add("Noto Sans");
-                candidates.Add("Microsoft Sans Serif");
-
-                _dynamicOsFont = Font.CreateDynamicFontFromOSFont(candidates.ToArray(), 28);
-                if (_dynamicOsFont != null)
+                var candidates = GetOsFamiliesForBucket(bucket, preferredName);
+                var font = Font.CreateDynamicFontFromOSFont(candidates, 28);
+                if (font != null)
                 {
-                    UnityEngine.Object.DontDestroyOnLoad(_dynamicOsFont);
-                    _dynamicOsFont.hideFlags = HideFlags.HideAndDontSave;
-                    _log?.Invoke($"[Font] Dynamic Vietnamese OS font ready: {_dynamicOsFont.name}");
+                    UnityEngine.Object.DontDestroyOnLoad(font);
+                    font.hideFlags = HideFlags.HideAndDontSave;
+                    _dynamicOsFonts[bucket] = font;
+                    _log?.Invoke($"[Font] Dynamic OS font ready ({bucket}): {font.name}");
+                    return font;
                 }
             }
             catch (Exception ex)
             {
-                _log?.Invoke($"[Font] CreateDynamicFontFromOSFont warning: {ex.Message}");
+                _log?.Invoke($"[Font] CreateDynamicFontFromOSFont({bucket}) warning: {ex.Message}");
             }
 
-            return _dynamicOsFont;
+            return null;
         }
 
-        public void EnsureTmpGlobalFallback(string preferredFontName)
+        public void EnsureTmpGlobalFallback(string preferredFontName, string scriptBucket = "default")
         {
-            if (_tmpGlobalPatched) return;
+            string bucket = string.IsNullOrEmpty(scriptBucket) ? "default" : scriptBucket;
+            if (_tmpGlobalPatchedBuckets.Contains(bucket)) return;
 
             try
             {
-                var tmpFont = GetOrCreateDynamicTmpFontAsset(preferredFontName);
+                var tmpFont = GetOrCreateDynamicTmpFontAsset(preferredFontName, bucket);
                 if (tmpFont == null || _tmpSettingsType == null) return;
 
                 var prop = _tmpSettingsType.GetProperty("fallbackFontAssets", BindingFlags.Public | BindingFlags.Static);
@@ -78,9 +122,9 @@ namespace UniTrans.Mono.Fonts
                     if (!listObj.Contains(tmpFont))
                     {
                         listObj.Add(tmpFont);
-                        _log?.Invoke("[Font] Registered dynamic Vietnamese TMP_FontAsset into TMP_Settings.fallbackFontAssets");
+                        _log?.Invoke($"[Font] Registered dynamic TMP_FontAsset ({bucket}) into TMP_Settings.fallbackFontAssets");
                     }
-                    _tmpGlobalPatched = true;
+                    _tmpGlobalPatchedBuckets.Add(bucket);
                 }
             }
             catch (Exception ex)
@@ -94,14 +138,15 @@ namespace UniTrans.Mono.Fonts
             if (textComp == null) return;
             try
             {
+                var bucket = ResolveScriptBucket(cfg.TargetLang, translatedText);
                 var type = textComp.GetType();
                 var fontProp = type.GetProperty("font", BindingFlags.Public | BindingFlags.Instance);
                 var currentFont = fontProp?.GetValue(textComp, null) as Font;
 
-                bool needsFontSwap = cfg.ForceFontOverride || NeedsVietnameseFallback(currentFont, translatedText);
+                bool needsFontSwap = cfg.ForceFontOverride || NeedsUnicodeFallback(currentFont, translatedText);
                 if (needsFontSwap && fontProp != null && fontProp.CanWrite)
                 {
-                    var dyn = GetOrCreateDynamicOsFont(cfg.FontOverrideName);
+                    var dyn = GetOrCreateDynamicOsFont(cfg.FontOverrideName, bucket);
                     if (dyn != null && currentFont != dyn)
                     {
                         fontProp.SetValue(textComp, dyn, null);
@@ -140,8 +185,9 @@ namespace UniTrans.Mono.Fonts
             if (tmpComp == null) return;
             try
             {
-                EnsureTmpGlobalFallback(cfg.FontOverrideName);
-                var dynTmp = GetOrCreateDynamicTmpFontAsset(cfg.FontOverrideName);
+                var bucket = ResolveScriptBucket(cfg.TargetLang, translatedText);
+                EnsureTmpGlobalFallback(cfg.FontOverrideName, bucket);
+                var dynTmp = GetOrCreateDynamicTmpFontAsset(cfg.FontOverrideName, bucket);
 
                 var type = tmpComp.GetType();
                 var fontProp = type.GetProperty("font", BindingFlags.Public | BindingFlags.Instance);
@@ -149,34 +195,20 @@ namespace UniTrans.Mono.Fonts
 
                 if (dynTmp != null)
                 {
-                    bool forceOrMissing = cfg.ForceFontOverride;
-                    if (!forceOrMissing && curTmpFont != null && RichTextProcessor.ContainsVietnameseDiacritics(translatedText))
-                    {
-                        if (curTmpFont is UnityEngine.Object curObj && curObj != null)
-                        {
-                            int fontId = curObj.GetInstanceID();
-                            if (_patchedTmpFonts.Add(fontId))
-                            {
-                                AttachFallbackToTmpFontAsset(curTmpFont, dynTmp);
-                            }
-                        }
-                    }
-
-                    if (forceOrMissing && fontProp != null && fontProp.CanWrite && !ReferenceEquals(curTmpFont, dynTmp))
+                    if (cfg.ForceFontOverride && fontProp != null && fontProp.CanWrite && !ReferenceEquals(curTmpFont, dynTmp))
                     {
                         fontProp.SetValue(tmpComp, dynTmp, null);
                     }
-                    else if (curTmpFont is UnityEngine.Object curObj2 && curObj2 != null)
+                    else if (curTmpFont is UnityEngine.Object curObj && curObj != null)
                     {
-                        int fontId = curObj2.GetInstanceID();
-                        if (_patchedTmpFonts.Add(fontId))
+                        string patchKey = curObj.GetInstanceID() + ":" + bucket;
+                        if (_patchedTmpFontKeys.Add(patchKey))
                         {
                             AttachFallbackToTmpFontAsset(curTmpFont, dynTmp);
                         }
                     }
 
                     // Ensure TextMeshPro refreshes its cached glyph mesh after fallback attachment
-                    // (critical for TMP_Dropdown captions & popup items instantiated from prefabs!)
                     try
                     {
                         var setAllDirty = type.GetMethod("SetAllDirty", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
@@ -216,21 +248,22 @@ namespace UniTrans.Mono.Fonts
             }
         }
 
-        private object GetOrCreateDynamicTmpFontAsset(string preferredFontName)
+        private object GetOrCreateDynamicTmpFontAsset(string preferredFontName, string scriptBucket = "default")
         {
-            if (_dynamicTmpFontAsset != null)
-                return _dynamicTmpFontAsset;
-            if (_tmpFallbackInitialized)
+            string bucket = string.IsNullOrEmpty(scriptBucket) ? "default" : scriptBucket;
+            if (_dynamicTmpFontAssets.TryGetValue(bucket, out var cached) && cached != null)
+                return cached;
+            if (!_tmpFallbackAttempted.Add(bucket))
                 return null;
-            _tmpFallbackInitialized = true;
 
-            _tmpFontAssetType = FindTypeAcrossAssemblies("TMPro.TMP_FontAsset");
-            _tmpSettingsType = FindTypeAcrossAssemblies("TMPro.TMP_Settings");
+            _tmpFontAssetType = _tmpFontAssetType ?? FindTypeAcrossAssemblies("TMPro.TMP_FontAsset");
+            _tmpSettingsType = _tmpSettingsType ?? FindTypeAcrossAssemblies("TMPro.TMP_Settings");
             if (_tmpFontAssetType == null)
                 return null;
 
-            string preferred = string.IsNullOrWhiteSpace(preferredFontName) ? "Segoe UI" : preferredFontName;
-            string ttfPath = ResolveWindowsFontPath(preferred);
+            var families = GetOsFamiliesForBucket(bucket, preferredFontName);
+            string preferred = families[0];
+            string ttfPath = ResolveWindowsFontPath(bucket, preferredFontName);
 
             // 1. Unity 6 / TMP 3.2+ direct OS Font Family API: CreateFontAsset(familyName, styleName, pointSize)
             try
@@ -243,17 +276,24 @@ namespace UniTrans.Mono.Fonts
                     null);
                 if (osFamilyMethod != null)
                 {
-                    var created = osFamilyMethod.Invoke(null, new object[] { preferred, "Regular", 90 });
-                    if (created is UnityEngine.Object uo && uo != null)
+                    foreach (var fam in families)
                     {
-                        FinalizeTmpFontAsset(uo, $"OS family ({preferred})");
-                        return _dynamicTmpFontAsset;
+                        try
+                        {
+                            var created = osFamilyMethod.Invoke(null, new object[] { fam, "Regular", 90 });
+                            if (created is UnityEngine.Object uo && uo != null)
+                            {
+                                FinalizeTmpFontAsset(bucket, uo, $"OS family ({fam})");
+                                return _dynamicTmpFontAssets[bucket];
+                            }
+                        }
+                        catch { }
                     }
                 }
             }
             catch (Exception ex)
             {
-                _log?.Invoke($"[Font] TMP OS-family CreateFontAsset note: {(ex.InnerException ?? ex).Message}");
+                _log?.Invoke($"[Font] TMP OS-family CreateFontAsset({bucket}) note: {(ex.InnerException ?? ex).Message}");
             }
 
             var simpleFontMethod = _tmpFontAssetType.GetMethod(
@@ -263,10 +303,7 @@ namespace UniTrans.Mono.Fonts
                 new[] { typeof(Font) },
                 null);
 
-            // 2. Direct TTF file Font(ttfPath) -> CreateFontAsset(Font)
-            // CRITICAL for Unity 2019–2023 / TMP 3.0.x: Font.CreateDynamicFontFromOSFont(string[], int)
-            // returns null inside FreeType/TMP CreateFontAsset, whereas new Font("C:\Windows\Fonts\segoeui.ttf")
-            // gives FreeType the real TTF face so ALL Vietnamese glyphs render cleanly (including TMP_Dropdown)!
+            // 2. Direct TTF/TTC file Font(ttfPath) -> CreateFontAsset(Font) (Unity 2019–2023 / TMP 3.0.x!)
             if (simpleFontMethod != null && !string.IsNullOrEmpty(ttfPath))
             {
                 try
@@ -279,8 +316,8 @@ namespace UniTrans.Mono.Fonts
                         var created = simpleFontMethod.Invoke(null, new object[] { ttfFont });
                         if (created is UnityEngine.Object uo && uo != null)
                         {
-                            FinalizeTmpFontAsset(uo, Path.GetFileName(ttfPath));
-                            return _dynamicTmpFontAsset;
+                            FinalizeTmpFontAsset(bucket, uo, Path.GetFileName(ttfPath));
+                            return _dynamicTmpFontAssets[bucket];
                         }
                     }
                 }
@@ -293,7 +330,7 @@ namespace UniTrans.Mono.Fonts
             // 3. Single-name OS font fallback: Font.CreateDynamicFontFromOSFont(string, int) -> CreateFontAsset(Font)
             if (simpleFontMethod != null)
             {
-                foreach (var fam in new[] { preferred, "Segoe UI", "Arial", "Tahoma" })
+                foreach (var fam in families)
                 {
                     if (string.IsNullOrWhiteSpace(fam)) continue;
                     try
@@ -305,8 +342,8 @@ namespace UniTrans.Mono.Fonts
                         var created = simpleFontMethod.Invoke(null, new object[] { singleOsFont });
                         if (created is UnityEngine.Object uo && uo != null)
                         {
-                            FinalizeTmpFontAsset(uo, $"single OS font ({fam})");
-                            return _dynamicTmpFontAsset;
+                            FinalizeTmpFontAsset(bucket, uo, $"single OS font ({fam})");
+                            return _dynamicTmpFontAssets[bucket];
                         }
                     }
                     catch (Exception ex)
@@ -319,7 +356,7 @@ namespace UniTrans.Mono.Fonts
             // 4. Last-resort fallback: shared composite dynamic OS font
             if (simpleFontMethod != null)
             {
-                var osFont = GetOrCreateDynamicOsFont(preferred);
+                var osFont = GetOrCreateDynamicOsFont(preferred, bucket);
                 if (osFont != null)
                 {
                     try
@@ -327,46 +364,68 @@ namespace UniTrans.Mono.Fonts
                         var created = simpleFontMethod.Invoke(null, new object[] { osFont });
                         if (created is UnityEngine.Object uo && uo != null)
                         {
-                            FinalizeTmpFontAsset(uo, "composite OS font");
-                            return _dynamicTmpFontAsset;
+                            FinalizeTmpFontAsset(bucket, uo, "composite OS font");
+                            return _dynamicTmpFontAssets[bucket];
                         }
                     }
                     catch (Exception ex)
                     {
-                        _log?.Invoke($"[Font] TMP_FontAsset.CreateFontAsset error: {(ex.InnerException ?? ex).Message}");
+                        _log?.Invoke($"[Font] TMP_FontAsset.CreateFontAsset({bucket}) error: {(ex.InnerException ?? ex).Message}");
                     }
                 }
             }
 
-            _log?.Invoke("[Font] Warning: Could not initialize dynamic Vietnamese TMP_FontAsset on this Unity build.");
+            _log?.Invoke($"[Font] Warning: Could not initialize dynamic TMP_FontAsset ({bucket}) on this Unity build.");
             return null;
         }
 
-        private void FinalizeTmpFontAsset(UnityEngine.Object created, string sourceLabel)
+        private void FinalizeTmpFontAsset(string bucket, UnityEngine.Object created, string sourceLabel)
         {
             UnityEngine.Object.DontDestroyOnLoad(created);
             created.hideFlags = HideFlags.HideAndDontSave;
-            _dynamicTmpFontAsset = created;
-            _log?.Invoke($"[Font] Created dynamic Vietnamese TMP_FontAsset fallback via {sourceLabel}.");
+            _dynamicTmpFontAssets[bucket] = created;
+            _log?.Invoke($"[Font] Created dynamic TMP_FontAsset fallback ({bucket}) via {sourceLabel}.");
         }
 
-        private static string ResolveWindowsFontPath(string fontName)
+        private static string ResolveWindowsFontPath(string bucket, string fontName)
         {
             try
             {
                 var winFonts = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts");
                 if (!Directory.Exists(winFonts)) return null;
 
-                var lower = (fontName ?? string.Empty).ToLowerInvariant();
                 var candidates = new List<string>();
-                if (lower.Contains("segoe")) candidates.Add("segoeui.ttf");
-                else if (lower.Contains("arial")) candidates.Add("arial.ttf");
-                else if (lower.Contains("tahoma")) candidates.Add("tahoma.ttf");
-                else if (lower.Contains("noto")) candidates.Add("NotoSans-Regular.ttf");
+                switch (bucket)
+                {
+                    case "sea_brahmic":
+                        candidates.AddRange(new[] { "LeelawUI.ttf", "LEELAWAD.TTF", "tahoma.ttf", "segoeui.ttf" });
+                        break;
+                    case "myanmar":
+                        candidates.AddRange(new[] { "mmrtext.ttf", "segoeui.ttf" });
+                        break;
+                    case "korean":
+                        candidates.AddRange(new[] { "malgun.ttf", "segoeui.ttf" });
+                        break;
+                    case "chinese":
+                        candidates.AddRange(new[] { "msyh.ttc", "simhei.ttf", "segoeui.ttf" });
+                        break;
+                    case "japanese":
+                        candidates.AddRange(new[] { "YuGothR.ttc", "meiryo.ttc", "msgothic.ttc", "segoeui.ttf" });
+                        break;
+                    default:
+                    {
+                        var lower = (fontName ?? string.Empty).ToLowerInvariant();
+                        if (lower.Contains("segoe")) candidates.Add("segoeui.ttf");
+                        else if (lower.Contains("arial")) candidates.Add("arial.ttf");
+                        else if (lower.Contains("tahoma")) candidates.Add("tahoma.ttf");
+                        else if (lower.Contains("noto")) candidates.Add("NotoSans-Regular.ttf");
 
-                candidates.Add("segoeui.ttf");
-                candidates.Add("arial.ttf");
-                candidates.Add("tahoma.ttf");
+                        candidates.Add("segoeui.ttf");
+                        candidates.Add("arial.ttf");
+                        candidates.Add("tahoma.ttf");
+                        break;
+                    }
+                }
 
                 for (int i = 0; i < candidates.Count; i++)
                 {
@@ -404,16 +463,15 @@ namespace UniTrans.Mono.Fonts
             }
         }
 
-        private static bool NeedsVietnameseFallback(Font font, string text)
+        private static bool NeedsUnicodeFallback(Font font, string text)
         {
             if (font == null) return true;
-            if (!RichTextProcessor.ContainsVietnameseDiacritics(text)) return false;
+            if (!RichTextProcessor.NeedsUnicodeFontFallback(text)) return false;
 
-            // Check both Latin-1 Supplement (àáâãèéêìíòóôõùúý) and Latin Extended Vietnamese chars
             for (int i = 0; i < text.Length; i++)
             {
                 char c = text[i];
-                if (c >= 0x00C0 && !font.HasCharacter(c))
+                if (c >= 0x00C0 && char.IsLetter(c) && !font.HasCharacter(c))
                     return true;
             }
             return false;

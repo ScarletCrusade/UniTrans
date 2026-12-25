@@ -33,6 +33,16 @@ type NavTab = 'library' | 'translator' | 'stats' | 'saves' | 'settings';
 function detectDefaultUiLang(): UiLanguage {
   const nav = (navigator.language || 'en').toLowerCase();
   if (nav.startsWith('vi')) return 'vi';
+  if (nav.startsWith('th')) return 'th';
+  if (nav.startsWith('id')) return 'id';
+  if (nav.startsWith('ms')) return 'ms';
+  if (nav.startsWith('tl') || nav.startsWith('fil')) return 'tl';
+  if (nav.startsWith('my')) return 'my';
+  if (nav.startsWith('km')) return 'km';
+  if (nav.startsWith('lo')) return 'lo';
+  if (nav.startsWith('ko')) return 'ko';
+  if (nav.startsWith('ru')) return 'ru';
+  if (nav.startsWith('pt')) return 'pt';
   if (nav.startsWith('zh')) return 'zh';
   if (nav.startsWith('ja')) return 'ja';
   return 'en';
@@ -45,7 +55,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [uiLang, setUiLang] = useState<UiLanguage>(detectDefaultUiLang);
   const [appInfo, setAppInfo] = useState<AppMetaInfo>({
-    version: '1.4.0',
+    version: '1.5.0',
     author: 'ScarletCrusade',
     repoUrl: 'https://github.com/ScarletCrusade/UniTrans',
   });

@@ -98,7 +98,21 @@ export interface ProviderConfig {
   temperature: number;
 }
 
-export type UiLanguage = 'en' | 'vi' | 'zh' | 'ja';
+export type UiLanguage =
+  | 'en'
+  | 'vi'
+  | 'th'
+  | 'id'
+  | 'ms'
+  | 'tl'
+  | 'my'
+  | 'km'
+  | 'lo'
+  | 'ko'
+  | 'ru'
+  | 'pt'
+  | 'zh'
+  | 'ja';
 
 export interface AppSettings {
   uiLanguage: UiLanguage;
