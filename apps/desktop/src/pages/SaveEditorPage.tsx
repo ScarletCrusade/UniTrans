@@ -46,6 +46,53 @@ interface FlatSaveField {
   kind: 'number' | 'boolean' | 'string' | 'encrypted' | 'blob';
   value: any;
   rawPreview?: string;
+  xmlValStart?: number;
+  xmlValEnd?: number;
+}
+
+/**
+ * Fast, zero-dependency XML leaf field parser for Unity XmlSerializer saves (e.g. Mad Island SaveData01.xml).
+ * Tracks exact character offsets so editing a single field surgically updates the original XML
+ * without re-serializing or breaking multi-megabyte save files!
+ */
+function flattenSaveXml(xml: string, filterQuery: string): FlatSaveField[] {
+  const out: FlatSaveField[] = [];
+  if (!xml) return out;
+  const q = filterQuery.trim().toLowerCase();
+  const tagCounts = new Map<string, number>();
+  const leafRegex = /<([A-Za-z_][\w.-]*)>([^<]{1,220})<\/\1>/g;
+  let m: RegExpExecArray | null;
+
+  while ((m = leafRegex.exec(xml)) !== null) {
+    const tag = m[1];
+    const rawVal = m[2];
+    const trimmed = rawVal.trim();
+    if (!trimmed) continue;
+
+    const idx = (tagCounts.get(tag) || 0) + 1;
+    tagCounts.set(tag, idx);
+    const label = idx === 1 ? tag : `${tag} (#${idx})`;
+
+    if (q && !label.toLowerCase().includes(q) && !trimmed.toLowerCase().includes(q)) {
+      continue;
+    }
+
+    const valStart = m.index + tag.length + 2;
+    const valEnd = valStart + rawVal.length;
+    const isBool = trimmed === 'true' || trimmed === 'false';
+    const isNum = !isBool && /^-?\d+(?:\.\d+)?$/.test(trimmed);
+
+    out.push({
+      pathSegments: [label],
+      pathLabel: label,
+      kind: isBool ? 'boolean' : isNum ? 'number' : 'string',
+      value: isBool ? trimmed === 'true' : isNum ? Number(trimmed) : trimmed,
+      xmlValStart: valStart,
+      xmlValEnd: valEnd,
+    });
+    if (out.length >= 400) break;
+  }
+  return out;
 }
 
 function isEncryptedWrapperObject(val: any): boolean {
@@ -220,11 +267,13 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
   }, [fileContent, fileFormat, es3Decrypted]);
 
   const flatFields = useMemo(() => {
+    if (fileFormat === 'xml') return flattenSaveXml(fileContent, fieldSearch);
     if (!parsedJson) return [];
     return flattenSaveJson(parsedJson);
-  }, [parsedJson]);
+  }, [parsedJson, fileFormat, fileContent, fieldSearch]);
 
   const filteredFields = useMemo(() => {
+    if (fileFormat === 'xml') return flatFields;
     const q = fieldSearch.trim().toLowerCase();
     if (!q) return flatFields;
     return flatFields.filter(
@@ -232,7 +281,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
         f.pathLabel.toLowerCase().includes(q) ||
         String(f.value ?? '').toLowerCase().includes(q)
     );
-  }, [flatFields, fieldSearch]);
+  }, [flatFields, fieldSearch, fileFormat]);
 
   const hasEncryptedFields = useMemo(
     () => flatFields.some((f) => f.kind === 'encrypted'),
@@ -250,7 +299,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
     setEs3Password(res.es3Password || '');
     setEs3Compressed(Boolean(res.es3Compressed));
     setEs3KeySource(res.es3KeySource || '');
-    setEditorMode(isJsonLikeFormat(res.format, unlocked) ? 'visual' : 'raw');
+    setEditorMode(isJsonLikeFormat(res.format, unlocked) || res.format === 'xml' ? 'visual' : 'raw');
   };
 
   const openSaveFile = async (file: SaveFileInfo) => {
@@ -340,6 +389,12 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
   };
 
   const handleVisualFieldChange = (field: FlatSaveField, rawInput: string) => {
+    if (fileFormat === 'xml' && field.xmlValStart !== undefined && field.xmlValEnd !== undefined) {
+      const safeXmlVal = rawInput.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const next = fileContent.slice(0, field.xmlValStart) + safeXmlVal + fileContent.slice(field.xmlValEnd);
+      setFileContent(next);
+      return;
+    }
     if (!parsedJson) return;
     let typedVal: any = rawInput;
     if (field.kind === 'number') {
@@ -419,7 +474,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
   }
 
   const saveFolder = liveStatus?.persistentDataPath || game.persistentDataPath;
-  const canUseVisual = isJsonLikeFormat(fileFormat, es3Decrypted) && parsedJson !== null;
+  const canUseVisual = (isJsonLikeFormat(fileFormat, es3Decrypted) && parsedJson !== null) || fileFormat === 'xml';
   const canSaveCurrentFile =
     selectedFile !== null &&
     (fileFormat === 'es3-encrypted' ? es3Decrypted && es3Password.length > 0 : selectedFile.editable);

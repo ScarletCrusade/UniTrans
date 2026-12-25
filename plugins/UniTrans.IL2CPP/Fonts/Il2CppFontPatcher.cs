@@ -244,29 +244,51 @@ namespace UniTrans.IL2CPP.Fonts
             }
             catch { }
 
-            // 2. Classic Unity TMP API: CreateFontAsset(UnityEngine.Font)
+            // 2. Unity 2019–2023 TMP API via direct Windows TTF file: new Font(ttfPath) -> CreateFontAsset(Font)
             if (fontType != null)
             {
-                var osFont = GetOrCreateDynamicOsFont(name);
-                if (osFont != null)
+                var create = tmpFontType.GetMethod("CreateFontAsset",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    new[] { fontType },
+                    null);
+
+                string ttfPath = ResolveWindowsFontPath(name);
+                if (create != null && !string.IsNullOrEmpty(ttfPath))
                 {
                     try
                     {
-                        var create = tmpFontType.GetMethod("CreateFontAsset",
-                            BindingFlags.Public | BindingFlags.Static,
-                            null,
-                            new[] { fontType },
-                            null);
-                        if (create != null)
+                        var fontCtor = fontType.GetConstructor(new[] { typeof(string) });
+                        var ttfFont = fontCtor?.Invoke(new object[] { ttfPath });
+                        if (Il2CppUnityHelper.IsUnityObjectAlive(ttfFont))
                         {
-                            var created = create.Invoke(null, new[] { osFont });
+                            Il2CppUnityHelper.MarkDontDestroyOnLoad(ttfFont);
+                            var created = create.Invoke(null, new[] { ttfFont });
                             if (Il2CppUnityHelper.IsUnityObjectAlive(created))
                             {
                                 _dynamicTmpFont = created;
                                 Il2CppUnityHelper.MarkDontDestroyOnLoad(_dynamicTmpFont);
-                                _log?.Invoke("[IL2CPP Font] Created dynamic Vietnamese TMP_FontAsset.");
+                                _log?.Invoke($"[IL2CPP Font] Created dynamic Vietnamese TMP_FontAsset from TTF ({Path.GetFileName(ttfPath)}).");
                                 return _dynamicTmpFont;
                             }
+                        }
+                    }
+                    catch { }
+                }
+
+                // 3. Fallback: Classic Unity TMP API CreateFontAsset(UnityEngine.Font) via OS Font
+                var osFont = GetOrCreateDynamicOsFont(name);
+                if (osFont != null && create != null)
+                {
+                    try
+                    {
+                        var created = create.Invoke(null, new[] { osFont });
+                        if (Il2CppUnityHelper.IsUnityObjectAlive(created))
+                        {
+                            _dynamicTmpFont = created;
+                            Il2CppUnityHelper.MarkDontDestroyOnLoad(_dynamicTmpFont);
+                            _log?.Invoke("[IL2CPP Font] Created dynamic Vietnamese TMP_FontAsset.");
+                            return _dynamicTmpFont;
                         }
                     }
                     catch (Exception ex)

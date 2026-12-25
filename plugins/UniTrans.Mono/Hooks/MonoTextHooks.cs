@@ -342,6 +342,8 @@ namespace UniTrans.Mono.Hooks
         /// </summary>
         public void SweepActiveSceneTexts()
         {
+            if (_config.TranslationEnabled)
+                _fontPatcher.EnsureTmpGlobalFallback(_config.FontOverrideName);
             SweepByType(_uguiTextType, "uGUI");
             SweepByType(_tmpTextType, "TMP");
             SweepByType(typeof(TextMesh), "TextMesh");

@@ -77,7 +77,7 @@ namespace UniTrans.Mono
             SceneManager.sceneLoaded += OnSceneLoaded;
             _ipc.Start();
 
-            Logger.LogInfo($"UniTrans Studio Mono v1.3.0 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}, runInBackground={Application.runInBackground}");
+            Logger.LogInfo($"UniTrans Studio Mono v1.3.1 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}, runInBackground={Application.runInBackground}");
         }
 
         private void EnsureRunInBackground(Harmony harmony)

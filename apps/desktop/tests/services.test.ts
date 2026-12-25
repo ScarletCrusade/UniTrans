@@ -477,6 +477,21 @@ describe('Save Inspector & Unity PlayerPrefs Utilities', () => {
     expect(names.some((n) => n.includes('BackupsFile_Auto/2026-12-24/file_island.dat'))).toBe(true);
     expect(names.some((n) => n.includes('app.info'))).toBe(false);
     expect(names.some((n) => n.includes('_cover.dat'))).toBe(false);
+
+    // Also verify <Game>_Data/StreamingAssets/XML/*.xml saves (e.g. Mad Island) are discovered cleanly
+    const xmlDir = path.join(unityData, 'StreamingAssets', 'XML');
+    fs.mkdirSync(xmlDir, { recursive: true });
+    fs.writeFileSync(path.join(xmlDir, 'SaveData01.xml'), '<?xml version="1.0"?><SaveDataBase><lives>3</lives></SaveDataBase>', 'utf-8');
+    fs.writeFileSync(path.join(xmlDir, 'SaveSettings.xml'), '<?xml version="1.0"?><SettingsDatabase><lang>1</lang></SettingsDatabase>', 'utf-8');
+    fs.writeFileSync(path.join(xmlDir, 'SaveImage01.png'), 'pngdata', 'utf-8');
+    fs.writeFileSync(path.join(xmlDir, 'none.bat'), '', 'utf-8');
+
+    const files2 = inspector.listSaveFiles(gameDir, '', unityData);
+    const names2 = files2.map((f) => f.relativePath);
+    expect(names2.some((n) => n === 'StreamingAssets/XML/SaveData01.xml')).toBe(true);
+    expect(names2.some((n) => n === 'StreamingAssets/XML/SaveSettings.xml')).toBe(true);
+    expect(names2.some((n) => n.endsWith('.png'))).toBe(false);
+    expect(names2.some((n) => n.endsWith('.bat'))).toBe(false);
   });
 });
 

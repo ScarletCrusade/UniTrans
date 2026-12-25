@@ -269,20 +269,20 @@ export class SaveInspectorService {
   constructor(private readonly store: ProfileStore) {}
 
   public listSaveFiles(gameDir: string, persistentDataPath: string, dataDir?: string): SaveFileInfo[] {
-    const roots: Array<{ dir: string; label: string; topOnly?: boolean }> = [];
+    const roots: Array<{ dir: string; label: string; maxDepth: number; saveExtOnly?: boolean }> = [];
     const seenDirs = new Set<string>();
 
-    const addRoot = (dir: string, label: string, topOnly = false) => {
+    const addRoot = (dir: string, label: string, maxDepth = 3, saveExtOnly = false) => {
       if (!dir || !fs.existsSync(dir)) return;
       const key = path.resolve(dir).toLowerCase();
       if (seenDirs.has(key)) return;
       seenDirs.add(key);
-      roots.push({ dir, label, topOnly });
+      roots.push({ dir, label, maxDepth, saveExtOnly });
     };
 
-    if (persistentDataPath) addRoot(persistentDataPath, 'AppData');
+    if (persistentDataPath) addRoot(persistentDataPath, 'AppData', 3, false);
 
-    // Also inspect Unity <Game>_Data folder for games that store saves right in Application.dataPath (e.g. file_island.dat)!
+    // Also inspect Unity <Game>_Data top-level (e.g. file_island.dat) AND <Game>_Data/StreamingAssets (e.g. StreamingAssets/XML/SaveData01.xml)!
     let resolvedDataDir = dataDir || '';
     if (!resolvedDataDir && gameDir && fs.existsSync(gameDir)) {
       try {
@@ -292,9 +292,15 @@ export class SaveInspectorService {
         // ignore
       }
     }
-    if (resolvedDataDir) addRoot(resolvedDataDir, path.basename(resolvedDataDir), true);
+    if (resolvedDataDir) {
+      addRoot(resolvedDataDir, path.basename(resolvedDataDir), 0, true);
+      const streamingAssetsDir = path.join(resolvedDataDir, 'StreamingAssets');
+      if (fs.existsSync(streamingAssetsDir)) {
+        addRoot(streamingAssetsDir, 'StreamingAssets', 3, true);
+      }
+    }
 
-    // Automatically discover any Save / Backup / UserData folders directly inside gameDir (e.g. BackupsFile_Auto, SaveData...)
+    // Automatically discover any Save / Backup / UserData / XML folders directly inside gameDir (e.g. BackupsFile_Auto, SaveData...)
     if (gameDir && fs.existsSync(gameDir)) {
       try {
         for (const entry of fs.readdirSync(gameDir, { withFileTypes: true })) {
@@ -304,9 +310,10 @@ export class SaveInspectorService {
             lower.includes('save') ||
             lower.includes('backup') ||
             lower === 'userdata' ||
-            lower === 'slot'
+            lower === 'slot' ||
+            lower === 'xml'
           ) {
-            addRoot(path.join(gameDir, entry.name), entry.name, false);
+            addRoot(path.join(gameDir, entry.name), entry.name, 3, false);
           }
         }
       } catch {
@@ -316,7 +323,7 @@ export class SaveInspectorService {
 
     const found: SaveFileInfo[] = [];
     for (const root of roots) {
-      this.walkSaveDir(root.dir, root.dir, root.label, found, 0, root.topOnly ? 0 : 3);
+      this.walkSaveDir(root.dir, root.dir, root.label, found, 0, root.maxDepth, Boolean(root.saveExtOnly));
     }
     found.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
     return found;
@@ -330,6 +337,7 @@ export class SaveInspectorService {
     'player.log',
     'player-prev.log',
     'output_log.txt',
+    'unityservicesprojectconfiguration.json',
   ]);
 
   private walkSaveDir(
@@ -338,9 +346,10 @@ export class SaveInspectorService {
     label: string,
     out: SaveFileInfo[],
     depth: number,
-    maxDepth: number
+    maxDepth: number,
+    saveExtOnly: boolean
   ): void {
-    if (depth > maxDepth || out.length > 200) return;
+    if (depth > maxDepth || out.length > 250) return;
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -353,19 +362,36 @@ export class SaveInspectorService {
       const lower = entry.name.toLowerCase();
       if (entry.isDirectory()) {
         if (depth >= maxDepth) continue;
-        if (lower.includes('crash') || entry.name === 'Unity' || lower === 'managed' || lower === 'resources' || lower === 'plugins')
+        if (
+          lower.includes('crash') ||
+          entry.name === 'Unity' ||
+          lower === 'managed' ||
+          lower === 'resources' ||
+          lower === 'plugins' ||
+          lower === 'aa' ||
+          lower === 'addressables' ||
+          lower === 'videos' ||
+          lower === 'movies' ||
+          lower === 'audio' ||
+          lower === 'bgm' ||
+          lower === 'se' ||
+          lower === 'voice'
+        )
           continue;
-        this.walkSaveDir(root, full, label, out, depth + 1, maxDepth);
+        this.walkSaveDir(root, full, label, out, depth + 1, maxDepth, saveExtOnly);
       } else if (entry.isFile()) {
-        if (lower.endsWith('.log') || SaveInspectorService.IGNORED_UNITY_DATA_FILES.has(lower)) continue;
-        // Inside *_Data top-level, skip Unity asset bundles/level files and keep real save files (.dat, .sav, .save, .es3, .json, .xml)
-        if (maxDepth === 0) {
+        if (lower.endsWith('.log') || lower.endsWith('.meta') || SaveInspectorService.IGNORED_UNITY_DATA_FILES.has(lower)) continue;
+        // Skip obvious media / script / bundle files everywhere
+        if (/\.(png|jpg|jpeg|webp|bmp|gif|wav|ogg|mp3|mp4|webm|avi|mov|bat|cmd|exe|dll|so|bundle|assets|ress|resource|bank|manifest|hash)$/i.test(lower))
+          continue;
+        // Inside *_Data or StreamingAssets, keep only real save-like extensions (.xml, .json, .sav, .save, .es3, .dat, .slot, .ini)
+        if (saveExtOnly) {
           const allowedExt = /\.(dat|sav|save|es3|json|xml|txt|ini|slot)$/i.test(lower);
           if (!allowedExt || lower.endsWith('_cover.dat')) continue;
         }
         try {
           const stat = fs.statSync(full);
-          if (stat.size === 0 || stat.size > 15 * 1024 * 1024) continue;
+          if (stat.size === 0 || stat.size > 25 * 1024 * 1024) continue;
           const format = this.detectSaveFormat(full);
           const rel = path.relative(root, full);
           out.push({
@@ -426,13 +452,16 @@ export class SaveInspectorService {
       }
       if (preview.startsWith('<?xml') || preview.startsWith('<')) return 'xml';
 
-      // Detect binary null bytes
+      // Detect binary / encrypted files: control bytes OR invalid UTF-8 sequences (random AES bytes!)
       let nonPrintable = 0;
       for (let i = 0; i < n; i++) {
-        if (buf[i] === 0 || (buf[i] < 9 && buf[i] !== 0)) nonPrintable++;
+        const b = buf[i];
+        if (b < 0x09 || (b >= 0x0e && b < 0x20) || b === 0x7f) nonPrintable++;
       }
-      if (nonPrintable > 3) {
-        // Check if this is an Easy Save 3 AES-encrypted file (.es3 extension + valid AES-CBC block size >= 32)
+      const utf8Invalid = buf.subarray(0, n).toString('utf-8').includes('\uFFFD');
+      const isBinary = nonPrintable > 2 || utf8Invalid;
+
+      if (isBinary) {
         const stat = fs.statSync(filePath);
         if (filePath.toLowerCase().endsWith('.es3') && stat.size >= 32 && (stat.size - 16) % 16 === 0) {
           return 'es3-encrypted';
