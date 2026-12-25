@@ -3,6 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import {
   AppSettings,
+  Es3KeyRecord,
   GlossaryRule,
   TranslationEntry,
   UnityGameProfile,
@@ -224,5 +225,27 @@ export class ProfileStore {
   public saveStatBookmarks(gameId: string, bookmarks: Array<{ path: string; label: string; lastValue: string }>): void {
     const file = path.join(this.getGameProfileDir(gameId), 'stat_bookmarks.json');
     fs.writeFileSync(file, JSON.stringify(bookmarks, null, 2), 'utf-8');
+  }
+
+  // --- Discovered / Saved Easy Save 3 (.es3) Encryption Passwords per game ---
+  public getEs3Keys(gameId: string): Es3KeyRecord[] {
+    const file = path.join(this.getGameProfileDir(gameId), 'es3_keys.json');
+    if (!fs.existsSync(file)) return [];
+    try {
+      const arr = JSON.parse(fs.readFileSync(file, 'utf-8'));
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public addEs3Key(gameId: string, password: string, source: string): Es3KeyRecord[] {
+    if (!password) return this.getEs3Keys(gameId);
+    const list = this.getEs3Keys(gameId).filter((k) => k.password !== password);
+    list.unshift({ password, source, updatedAt: new Date().toISOString() });
+    const trimmed = list.slice(0, 20);
+    const file = path.join(this.getGameProfileDir(gameId), 'es3_keys.json');
+    fs.writeFileSync(file, JSON.stringify(trimmed, null, 2), 'utf-8');
+    return trimmed;
   }
 }

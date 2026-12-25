@@ -1,12 +1,252 @@
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
+import crypto from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { PlayerPrefEntry, SaveBackupInfo, SaveFileInfo } from '../../shared/types';
+import { PlayerPrefEntry, SaveBackupInfo, SaveFileInfo, SaveReadResult } from '../../shared/types';
 import { ProfileStore } from './profileStore';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Exact Easy Save 3 (ES3Internal.AESEncryptionAlgorithm) parameters:
+ * - First 16 bytes of file = random IV (also used as PBKDF2 salt)
+ * - Key derivation: PBKDF2-HMAC-SHA1, 100 iterations, 16-byte key (AES-128-CBC + PKCS7)
+ * - Optional GZip compression applied BEFORE encryption (detected via 1F 8B header after decrypt)
+ */
+export function isPlausibleEs3EncryptedBuffer(buf: Buffer): boolean {
+  return buf.length >= 32 && (buf.length - 16) % 16 === 0;
+}
+
+export function decryptEs3Buffer(
+  raw: Buffer,
+  password: string
+): { content: string; compressed: boolean } | null {
+  if (!isPlausibleEs3EncryptedBuffer(raw) || typeof password !== 'string') {
+    return null;
+  }
+  try {
+    const iv = raw.subarray(0, 16);
+    const ciphertext = raw.subarray(16);
+    const key = crypto.pbkdf2Sync(password, iv, 100, 16, 'sha1');
+    const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    if (decrypted.length === 0) return null;
+
+    let compressed = false;
+    let payload = decrypted;
+    if (decrypted.length >= 2 && decrypted[0] === 0x1f && decrypted[1] === 0x8b) {
+      payload = zlib.gunzipSync(decrypted);
+      compressed = true;
+    }
+
+    const text = payload.toString('utf-8').replace(/^\uFEFF/, '');
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+
+    // Easy Save 3 saves are JSON objects/arrays — validating JSON gives near-zero false positives!
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      const parsed = JSON.parse(trimmed);
+      return { content: JSON.stringify(parsed, null, 2), compressed };
+    }
+
+    // If GZip CRC32 already verified cleanly and content is valid printable UTF-8, accept it too
+    if (compressed && !/[\x00-\x08\x0E-\x1F]/.test(trimmed.slice(0, 256))) {
+      return { content: text, compressed: true };
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function encryptEs3Buffer(content: string, password: string, compressed: boolean): Buffer {
+  const trimmed = content.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    // Validate JSON syntax before encrypting so a typo never corrupts a save file!
+    JSON.parse(trimmed);
+  }
+  const plain = Buffer.from(content, 'utf-8');
+  const payload = compressed ? zlib.gzipSync(plain) : plain;
+  const iv = crypto.randomBytes(16);
+  const key = crypto.pbkdf2Sync(password, iv, 100, 16, 'sha1');
+  const cipher = crypto.createCipheriv('aes-128-cbc', key, iv);
+  return Buffer.concat([iv, cipher.update(payload), cipher.final()]);
+}
+
+function readUnityAlignedString(buf: Buffer, offset: number): { value: string; nextOffset: number } | null {
+  if (offset < 0 || offset + 4 > buf.length) return null;
+  const len = buf.readUInt32LE(offset);
+  if (len === 0 || len > 192) return null;
+  const strStart = offset + 4;
+  const strEnd = strStart + len;
+  if (strEnd > buf.length) return null;
+  const slice = buf.subarray(strStart, strEnd);
+  // Reject binary/control bytes (real ES3 passwords are UTF-8 printable strings)
+  for (let i = 0; i < slice.length; i++) {
+    const b = slice[i];
+    if (b < 0x20 || b === 0x7f) return null;
+  }
+  const value = slice.toString('utf-8');
+  if (value.includes('\uFFFD')) return null;
+  const paddedLen = (len + 3) & ~3;
+  return { value, nextOffset: strStart + paddedLen };
+}
+
+/**
+ * Extracts Easy Save 3 password candidates directly from a buffer containing a Unity serialized
+ * `ES3Defaults` MonoBehaviour record (4-byte aligned length-prefixed UTF-8 fields).
+ */
+export function extractEs3CandidatesFromBuffer(
+  buf: Buffer,
+  sourceName: string
+): Array<{ password: string; source: string; saveFile?: string }> {
+  const results: Array<{ password: string; source: string; saveFile?: string }> = [];
+  const seen = new Set<string>();
+  const marker = Buffer.from([0x0b, 0x00, 0x00, 0x00, ...Buffer.from('ES3Defaults\x00', 'ascii')]);
+
+  const add = (password: string, source: string, saveFile?: string) => {
+    if (!password || password.length > 128 || seen.has(password)) return;
+    // Ignore obvious Unity assembly/type names
+    if (
+      password === 'ES3Defaults' ||
+      password.startsWith('Assembly-CSharp') ||
+      password.startsWith('UnityEngine') ||
+      password.endsWith('.dll') ||
+      password.endsWith('.es3')
+    ) {
+      return;
+    }
+    seen.add(password);
+    results.push({ password, source, saveFile });
+  };
+
+  let pos = 0;
+  while ((pos = buf.indexOf(marker, pos)) !== -1) {
+    // Standard Unity ES3Defaults serialized layout right after "\x0B\0\0\0ES3Defaults\0":
+    //   [int32 location] [aligned string path (e.g. "SaveFile.es3")] [int32 encryptionType] [int32 compressionType?] [aligned string password]
+    const pathRead = readUnityAlignedString(buf, pos + marker.length + 4);
+    if (pathRead) {
+      // Modern ES3 (has encryptionType + compressionType = 8 bytes before encryptionPassword)
+      for (const gap of [8, 4, 12, 0]) {
+        const pwRead = readUnityAlignedString(buf, pathRead.nextOffset + gap);
+        if (pwRead) {
+          add(pwRead.value, `${sourceName} (ES3Defaults)`, pathRead.value);
+        }
+      }
+    }
+
+    // Fallback scan for any aligned strings within 160 bytes after ES3Defaults (covers custom ES3 forks)
+    const scanEnd = Math.min(buf.length - 8, pos + marker.length + 160);
+    for (let o = pos + marker.length; o < scanEnd; o += 4) {
+      const cand = readUnityAlignedString(buf, o);
+      if (cand && cand.value.length >= 3 && cand.value.length <= 64) {
+        add(cand.value, `${sourceName} (ES3Defaults nearby)`, pathRead?.value);
+      }
+    }
+
+    pos += marker.length;
+  }
+
+  return results;
+}
+
+/**
+ * Streams Unity metadata asset files (`resources.assets`, `globalgamemanagers.assets`, `sharedassets*.assets`)
+ * in 4 MB chunks to extract ES3Defaults encryption password candidates cleanly without high RAM usage.
+ */
+export function scanGameAssetsForEs3Passwords(
+  gameDir: string,
+  dataDir?: string
+): Array<{ password: string; source: string; saveFile?: string }> {
+  let resolvedDataDir = dataDir || '';
+  if (!resolvedDataDir && gameDir && fs.existsSync(gameDir)) {
+    try {
+      const sub = fs.readdirSync(gameDir, { withFileTypes: true }).find((d) => d.isDirectory() && d.name.endsWith('_Data'));
+      if (sub) resolvedDataDir = path.join(gameDir, sub.name);
+    } catch {
+      // ignore
+    }
+  }
+  if (!resolvedDataDir || !fs.existsSync(resolvedDataDir)) return [];
+
+  const targetFiles: string[] = [];
+  try {
+    const entries = fs.readdirSync(resolvedDataDir, { withFileTypes: true });
+    for (const e of entries) {
+      if (!e.isFile()) continue;
+      const lower = e.name.toLowerCase();
+      // Skip giant raw binary resource blobs (.resS / .resource) — ES3Defaults lives in .assets / level files!
+      if (lower.endsWith('.ress') || lower.endsWith('.resource')) continue;
+      if (
+        lower === 'resources.assets' ||
+        lower === 'globalgamemanagers.assets' ||
+        /^sharedassets\d+\.assets$/.test(lower) ||
+        /^level\d+$/.test(lower)
+      ) {
+        targetFiles.push(path.join(resolvedDataDir, e.name));
+      }
+    }
+  } catch {
+    return [];
+  }
+
+  // Prioritize resources.assets first (where ES3Defaults almost always lives)
+  targetFiles.sort((a, b) => {
+    const na = path.basename(a).toLowerCase();
+    const nb = path.basename(b).toLowerCase();
+    if (na === 'resources.assets') return -1;
+    if (nb === 'resources.assets') return 1;
+    return na.localeCompare(nb);
+  });
+
+  const all: Array<{ password: string; source: string; saveFile?: string }> = [];
+  const seen = new Set<string>();
+  const CHUNK_SIZE = 4 * 1024 * 1024;
+  const OVERLAP = 512;
+
+  for (const filePath of targetFiles) {
+    let fd: number | null = null;
+    try {
+      const stat = fs.statSync(filePath);
+      if (stat.size === 0 || stat.size > 1500 * 1024 * 1024) continue;
+      fd = fs.openSync(filePath, 'r');
+      const buf = Buffer.allocUnsafe(Math.min(CHUNK_SIZE, stat.size));
+      let offset = 0;
+      const baseName = path.basename(filePath);
+
+      while (offset < stat.size) {
+        const toRead = Math.min(buf.length, stat.size - offset);
+        const bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
+        if (bytesRead <= 0) break;
+        const view = buf.subarray(0, bytesRead);
+        const hits = extractEs3CandidatesFromBuffer(view, baseName);
+        for (const h of hits) {
+          if (!seen.has(h.password)) {
+            seen.add(h.password);
+            all.push(h);
+          }
+        }
+        if (offset + bytesRead >= stat.size) break;
+        offset += bytesRead - OVERLAP;
+      }
+    } catch {
+      // ignore unreadable asset
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  return all;
+}
 
 /**
  * Computes Unity's exact Windows PlayerPrefs DJB2 hash suffix (`_h<uint32>`).
@@ -191,13 +431,24 @@ export class SaveInspectorService {
       for (let i = 0; i < n; i++) {
         if (buf[i] === 0 || (buf[i] < 9 && buf[i] !== 0)) nonPrintable++;
       }
-      return nonPrintable > 3 ? 'binary' : 'text';
+      if (nonPrintable > 3) {
+        // Check if this is an Easy Save 3 AES-encrypted file (.es3 extension + valid AES-CBC block size >= 32)
+        const stat = fs.statSync(filePath);
+        if (filePath.toLowerCase().endsWith('.es3') && stat.size >= 32 && (stat.size - 16) % 16 === 0) {
+          return 'es3-encrypted';
+        }
+        return 'binary';
+      }
+      return 'text';
     } catch {
       return 'binary';
     }
   }
 
-  public readSaveFile(filePath: string): { format: SaveFileInfo['format']; content: string } {
+  public readSaveFile(
+    filePath: string,
+    autoPasswords?: Array<{ password: string; source: string }>
+  ): SaveReadResult {
     const format = this.detectSaveFormat(filePath);
     const raw = fs.readFileSync(filePath);
     if (format === 'header-gzip-json') {
@@ -229,10 +480,53 @@ export class SaveInspectorService {
     if (format === 'xml' || format === 'text') {
       return { format, content: raw.toString('utf-8') };
     }
-    // Hex + ASCII preview for binary saves
+
+    // Attempt automatic Easy Save 3 decryption for .es3 OR any AES-block-aligned binary save!
+    const plausibleEs3 = isPlausibleEs3EncryptedBuffer(raw);
+    if (plausibleEs3 && autoPasswords && autoPasswords.length > 0) {
+      const tried = new Set<string>();
+      for (const cand of autoPasswords) {
+        if (!cand || typeof cand.password !== 'string' || tried.has(cand.password)) continue;
+        tried.add(cand.password);
+        const dec = decryptEs3Buffer(raw, cand.password);
+        if (dec) {
+          return {
+            format: 'es3-encrypted',
+            content: dec.content,
+            es3Decrypted: true,
+            es3Password: cand.password,
+            es3Compressed: dec.compressed,
+            es3KeySource: cand.source,
+            es3CandidatePossible: true,
+          };
+        }
+      }
+    }
+
+    // Hex preview for undecrypted ES3 or binary saves
     return {
-      format: 'binary',
+      format,
       content: raw.slice(0, 4096).toString('hex').match(/.{1,32}/g)?.join('\n') || '',
+      es3Decrypted: false,
+      es3CandidatePossible: plausibleEs3,
+    };
+  }
+
+  public tryDecryptEs3File(
+    filePath: string,
+    password: string
+  ): SaveReadResult | null {
+    const raw = fs.readFileSync(filePath);
+    const dec = decryptEs3Buffer(raw, password);
+    if (!dec) return null;
+    return {
+      format: 'es3-encrypted',
+      content: dec.content,
+      es3Decrypted: true,
+      es3Password: password,
+      es3Compressed: dec.compressed,
+      es3KeySource: 'manual',
+      es3CandidatePossible: true,
     };
   }
 
@@ -240,11 +534,18 @@ export class SaveInspectorService {
     gameId: string,
     filePath: string,
     content: string,
-    format: SaveFileInfo['format']
+    format: SaveFileInfo['format'],
+    options?: { es3Password?: string; es3Compressed?: boolean }
   ): SaveBackupInfo {
     const backup = this.createBackup(gameId, filePath);
 
-    if (format === 'header-gzip-json') {
+    if (format === 'es3-encrypted') {
+      if (!options?.es3Password) {
+        throw new Error('Cần mật khẩu Easy Save 3 (.es3) để mã hóa lại trước khi lưu.');
+      }
+      const enc = encryptEs3Buffer(content, options.es3Password, Boolean(options.es3Compressed));
+      fs.writeFileSync(filePath, enc);
+    } else if (format === 'header-gzip-json') {
       const parsed = JSON.parse(content);
       if (!parsed || typeof parsed !== 'object' || !('header' in parsed) || !('data' in parsed)) {
         throw new Error('Header+GZip save requires top-level "header" and "data" objects.');

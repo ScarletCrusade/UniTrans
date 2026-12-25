@@ -352,6 +352,17 @@ export class BridgeServer extends EventEmitter {
         break;
       }
 
+      case 'es3_key_discovered': {
+        const pw = typeof msg.password === 'string' ? msg.password : '';
+        const source = typeof msg.source === 'string' ? msg.source : 'Live Game Hook';
+        if (pw) {
+          this.store.addEs3Key(gameId, pw, source);
+          this.emit('es3-key-discovered', { gameId, password: pw, source });
+          this.emit('log', `[ES3] Auto-captured Easy Save 3 password from running game (${source})!`);
+        }
+        break;
+      }
+
       case 'translate_batch': {
         this.processTranslateBatch(gameId, msg.items || []).catch((err) => {
           this.emit('log', `[Translate] Batch error: ${err.message}`);

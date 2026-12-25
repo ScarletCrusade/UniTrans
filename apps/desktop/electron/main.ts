@@ -17,7 +17,7 @@ import {
 } from './services/translationHub';
 import { BridgeServer } from './services/bridgeServer';
 import { GameLauncherService } from './services/gameLauncher';
-import { SaveInspectorService } from './services/saveInspector';
+import { SaveInspectorService, scanGameAssetsForEs3Passwords } from './services/saveInspector';
 import { maskRichText, unmaskRichText } from './services/richTextMasker';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
@@ -93,6 +93,7 @@ bridge.on('game-connected', (status) => broadcast('bridge:game-connected', statu
 bridge.on('game-disconnected', (gameId) => broadcast('bridge:game-disconnected', { gameId }));
 bridge.on('heartbeat', (status) => broadcast('bridge:heartbeat', status));
 bridge.on('text-captured', (ev) => broadcast('bridge:text-captured', ev));
+bridge.on('es3-key-discovered', (ev) => broadcast('bridge:es3-key-discovered', ev));
 bridge.on('log', (line) => broadcast('app:log', { time: new Date().toISOString(), message: line }));
 
 function registerIpcHandlers(): void {
@@ -354,7 +355,50 @@ function registerIpcHandlers(): void {
     return list;
   });
 
-  // === Save File & PlayerPrefs Editor ===
+  const collectEs3Candidates = async (gameId?: string) => {
+    const candidates: Array<{ password: string; source: string }> = [];
+    const seen = new Set<string>();
+    const push = (password: string, source: string) => {
+      if (typeof password !== 'string' || seen.has(password)) return;
+      seen.add(password);
+      candidates.push({ password, source });
+    };
+
+    const game = gameId ? store.getGames().find((g) => g.id === gameId) : undefined;
+    if (gameId) {
+      for (const k of store.getEs3Keys(gameId)) push(k.password, k.source);
+      const live = bridge.getSession(gameId);
+      if (live?.connected) {
+        try {
+          const liveRes = await bridge.sendRpc<{ hasEs3?: boolean; keys?: Array<{ password: string; source: string }> }>(
+            gameId,
+            { type: 'es3_get_keys' },
+            5000
+          );
+          for (const k of liveRes?.keys || []) {
+            if (k?.password) {
+              store.addEs3Key(gameId, k.password, k.source || 'Live Game');
+              push(k.password, k.source || 'Live Game');
+            }
+          }
+        } catch {
+          // ignore if plugin doesn't support or timed out
+        }
+      }
+    }
+
+    if (game) {
+      const fromAssets = scanGameAssetsForEs3Passwords(game.gameDir, game.dataDir);
+      for (const a of fromAssets) push(a.password, a.source);
+    }
+
+    push('password', 'ES3 Default');
+    if (game?.productName) push(game.productName, 'Game ProductName');
+    if (game?.companyName) push(game.companyName, 'Game CompanyName');
+    return candidates;
+  };
+
+  // === Save File & PlayerPrefs Editor (with Native Easy Save 3 Decrypt/Encrypt) ===
   ipcMain.handle('saves:list', (_ev, gameId: string) => {
     const game = store.getGames().find((g) => g.id === gameId);
     if (!game) return [];
@@ -363,10 +407,91 @@ function registerIpcHandlers(): void {
     return saveInspector.listSaveFiles(game.gameDir, saveDir, game.dataDir);
   });
 
-  ipcMain.handle('saves:read', (_ev, filePath: string) => saveInspector.readSaveFile(filePath));
+  ipcMain.handle('saves:pick-file', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Chọn file Save (.es3 / .sav / .save / .dat / .json)',
+      filters: [
+        { name: 'Unity Save Files', extensions: ['es3', 'sav', 'save', 'dat', 'json', 'txt', 'xml'] },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const full = res.filePaths[0];
+    const stat = fs.statSync(full);
+    const format = saveInspector.detectSaveFormat(full);
+    return {
+      path: full,
+      relativePath: path.basename(full),
+      size: stat.size,
+      modifiedAt: stat.mtime.toISOString(),
+      format,
+      editable: format !== 'binary',
+    };
+  });
 
-  ipcMain.handle('saves:write', (_ev, gameId: string, filePath: string, content: string, format: any) =>
-    saveInspector.writeSaveFileWithBackup(gameId, filePath, content, format)
+  ipcMain.handle('saves:read', async (_ev, filePath: string, gameId?: string) => {
+    const fmt = saveInspector.detectSaveFormat(filePath);
+    if (fmt === 'es3-encrypted' || fmt === 'binary') {
+      const candidates = await collectEs3Candidates(gameId);
+      const res = saveInspector.readSaveFile(filePath, candidates);
+      if (gameId && res.es3Decrypted && res.es3Password) {
+        store.addEs3Key(gameId, res.es3Password, res.es3KeySource || 'Auto');
+      }
+      return res;
+    }
+    return saveInspector.readSaveFile(filePath);
+  });
+
+  ipcMain.handle('saves:es3-decrypt', (_ev, gameId: string, filePath: string, password: string) => {
+    const res = saveInspector.tryDecryptEs3File(filePath, password);
+    if (!res) {
+      throw new Error('Sai mật khẩu Easy Save 3 hoặc file không phải định dạng ES3 AES-CBC.');
+    }
+    if (gameId) {
+      store.addEs3Key(gameId, password, 'manual');
+    }
+    return res;
+  });
+
+  ipcMain.handle('saves:es3-find-keys', async (_ev, gameId: string, filePath?: string) => {
+    const candidates = await collectEs3Candidates(gameId);
+    let matched = null;
+    if (filePath && fs.existsSync(filePath)) {
+      const res = saveInspector.readSaveFile(filePath, candidates);
+      if (res.es3Decrypted && res.es3Password) {
+        matched = res;
+        store.addEs3Key(gameId, res.es3Password, res.es3KeySource || 'Auto Scan');
+      }
+    }
+    const gameConnected = Boolean(bridge.getSession(gameId)?.connected);
+    return {
+      candidates: candidates.filter((c) => c.source !== 'Game ProductName' && c.source !== 'Game CompanyName'),
+      savedKeys: store.getEs3Keys(gameId),
+      matched,
+      gameConnected,
+    };
+  });
+
+  ipcMain.handle('saves:es3-get-keys', (_ev, gameId: string) => store.getEs3Keys(gameId));
+
+  ipcMain.handle('saves:export-decrypted', async (_ev, defaultName: string, content: string) => {
+    const res = await dialog.showSaveDialog({
+      title: 'Xuất file Save đã giải mã (JSON)',
+      defaultPath: defaultName || 'SaveFile.decrypted.json',
+      filters: [
+        { name: 'JSON File', extensions: ['json', 'txt'] },
+      ],
+    });
+    if (res.canceled || !res.filePath) return null;
+    fs.writeFileSync(res.filePath, content, 'utf-8');
+    return { path: res.filePath };
+  });
+
+  ipcMain.handle(
+    'saves:write',
+    (_ev, gameId: string, filePath: string, content: string, format: any, options?: { es3Password?: string; es3Compressed?: boolean }) =>
+      saveInspector.writeSaveFileWithBackup(gameId, filePath, content, format, options)
   );
 
   ipcMain.handle('saves:backups', (_ev, gameId: string) => saveInspector.listBackups(gameId));

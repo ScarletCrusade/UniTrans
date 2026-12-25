@@ -24,6 +24,7 @@ namespace UniTrans.Mono
         private VietnameseFontPatcher _fontPatcher;
         private MonoTextHooks _textHooks;
         private ManagedInspectorEngine _inspector;
+        private MonoEs3KeyHook _es3Hook;
         private IpcClient _ipc;
         private MonoOverlay _overlay;
         private Harmony _harmony;
@@ -61,12 +62,22 @@ namespace UniTrans.Mono
 
             _harmony = new Harmony("com.unitrans.studio.mono.hooks");
             _textHooks.Install(_harmony);
+            _es3Hook = new MonoEs3KeyHook();
+            _es3Hook.Install(_harmony, (pw, src) =>
+            {
+                _ipc.Send(new Dictionary<string, object>
+                {
+                    ["type"] = "es3_key_discovered",
+                    ["password"] = pw,
+                    ["source"] = src
+                });
+            }, msg => Logger.LogInfo(msg));
             EnsureRunInBackground(_harmony);
 
             SceneManager.sceneLoaded += OnSceneLoaded;
             _ipc.Start();
 
-            Logger.LogInfo($"UniTrans Studio Mono v1.2.4 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}, runInBackground={Application.runInBackground}");
+            Logger.LogInfo($"UniTrans Studio Mono v1.3.0 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}, runInBackground={Application.runInBackground}");
         }
 
         private void EnsureRunInBackground(Harmony harmony)
@@ -440,6 +451,17 @@ namespace UniTrans.Mono
                     var args = msg.GetList("args");
                     var (ok, ret, err) = _inspector.InvokeMethodOnEntry(id, methodName, args);
                     _ipc.SendResponse(reqId, ok, new Dictionary<string, object> { ["returnValue"] = ret ?? "" }, err);
+                    break;
+                }
+
+                case "es3_get_keys":
+                {
+                    var keys = _es3Hook != null ? _es3Hook.CollectAllKeys() : new List<Dictionary<string, object>>();
+                    _ipc.SendResponse(reqId, true, new Dictionary<string, object>
+                    {
+                        ["hasEs3"] = _es3Hook != null && _es3Hook.HasEs3,
+                        ["keys"] = keys
+                    });
                     break;
                 }
 

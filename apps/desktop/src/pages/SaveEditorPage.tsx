@@ -14,12 +14,22 @@ import {
   Table2,
   Code2,
   ShieldAlert,
+  KeyRound,
+  Unlock,
+  Sparkles,
+  Download,
+  FilePlus2,
+  Eye,
+  EyeOff,
+  Copy,
 } from 'lucide-react';
 import {
   ConnectedGameStatus,
+  Es3KeyRecord,
   PlayerPrefEntry,
   SaveBackupInfo,
   SaveFileInfo,
+  SaveReadResult,
   UnityGameProfile,
 } from '../../shared/types';
 import { useI18n } from '../i18n/translations';
@@ -133,6 +143,14 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
   const [fileFormat, setFileFormat] = useState<SaveFileInfo['format']>('text');
   const [editorMode, setEditorMode] = useState<'visual' | 'raw'>('visual');
   const [fieldSearch, setFieldSearch] = useState('');
+  const [es3Decrypted, setEs3Decrypted] = useState(false);
+  const [es3CandidatePossible, setEs3CandidatePossible] = useState(false);
+  const [es3Password, setEs3Password] = useState('');
+  const [es3Compressed, setEs3Compressed] = useState(false);
+  const [es3KeySource, setEs3KeySource] = useState('');
+  const [es3ShowPassword, setEs3ShowPassword] = useState(false);
+  const [es3Busy, setEs3Busy] = useState(false);
+  const [es3SavedKeys, setEs3SavedKeys] = useState<Es3KeyRecord[]>([]);
   const [backups, setBackups] = useState<SaveBackupInfo[]>([]);
   const [prefs, setPrefs] = useState<PlayerPrefEntry[]>([]);
   const [prefDrafts, setPrefDrafts] = useState<Record<string, string>>({});
@@ -142,14 +160,16 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
 
   const loadData = async () => {
     if (!game) return;
-    const [files, bks, pps] = await Promise.all([
+    const [files, bks, pps, keys] = await Promise.all([
       window.unitrans.listSaveFiles(game.id),
       window.unitrans.listSaveBackups(game.id),
       window.unitrans.listPlayerPrefs(game.id),
+      window.unitrans.getEs3Keys(game.id),
     ]);
     setSaveFiles(files || []);
     setBackups(bks || []);
     setPrefs(pps || []);
+    setEs3SavedKeys(keys || []);
     const d: Record<string, string> = {};
     (pps || []).forEach((p: PlayerPrefEntry) => (d[p.rawKey] = p.value));
     setPrefDrafts(d);
@@ -159,20 +179,45 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
     setSelectedFile(null);
     setFileContent('');
     setFieldSearch('');
+    setEs3Decrypted(false);
+    setEs3CandidatePossible(false);
+    setEs3Password('');
+    setEs3Compressed(false);
+    setEs3KeySource('');
     loadData();
   }, [game?.id]);
 
-  const isJsonLikeFormat = (fmt: SaveFileInfo['format']) =>
-    fmt === 'json' || fmt === 'gzip-json' || fmt === 'header-gzip-json';
+  // Listen for live ES3 passwords auto-captured from the running Unity game!
+  useEffect(() => {
+    if (!game) return;
+    return window.unitrans.onEvent('bridge:es3-key-discovered', async (ev: any) => {
+      if (ev?.gameId !== game.id || !ev?.password) return;
+      const keys = await window.unitrans.getEs3Keys(game.id);
+      setEs3SavedKeys(keys || []);
+      setEs3Password(ev.password);
+      onNotify(`🔑 Auto-captured Easy Save 3 key from running game (${ev.source || 'Live Hook'})!`, 'success');
+      if (selectedFile && es3CandidatePossible && !es3Decrypted) {
+        try {
+          const dec: SaveReadResult = await window.unitrans.decryptEs3File(game.id, selectedFile.path, ev.password);
+          applyReadResult(selectedFile, dec);
+        } catch {
+          // ignore if key belongs to a different ES3 file
+        }
+      }
+    });
+  }, [game?.id, selectedFile?.path, es3CandidatePossible, es3Decrypted]);
+
+  const isJsonLikeFormat = (fmt: SaveFileInfo['format'], decryptedEs3 = es3Decrypted) =>
+    fmt === 'json' || fmt === 'gzip-json' || fmt === 'header-gzip-json' || (fmt === 'es3-encrypted' && decryptedEs3);
 
   const parsedJson = useMemo(() => {
-    if (!isJsonLikeFormat(fileFormat)) return null;
+    if (!isJsonLikeFormat(fileFormat, es3Decrypted)) return null;
     try {
       return JSON.parse(fileContent);
     } catch {
       return null;
     }
-  }, [fileContent, fileFormat]);
+  }, [fileContent, fileFormat, es3Decrypted]);
 
   const flatFields = useMemo(() => {
     if (!parsedJson) return [];
@@ -194,16 +239,103 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
     [flatFields]
   );
 
+  const applyReadResult = (file: SaveFileInfo, res: SaveReadResult) => {
+    setSelectedFile(file);
+    setFileFormat(res.format);
+    setFileContent(res.content);
+    setFieldSearch('');
+    const unlocked = Boolean(res.es3Decrypted);
+    setEs3Decrypted(unlocked);
+    setEs3CandidatePossible(Boolean(res.es3CandidatePossible || res.format === 'es3-encrypted'));
+    setEs3Password(res.es3Password || '');
+    setEs3Compressed(Boolean(res.es3Compressed));
+    setEs3KeySource(res.es3KeySource || '');
+    setEditorMode(isJsonLikeFormat(res.format, unlocked) ? 'visual' : 'raw');
+  };
+
   const openSaveFile = async (file: SaveFileInfo) => {
     try {
-      const res = await window.unitrans.readSaveFile(file.path);
-      setSelectedFile(file);
-      setFileFormat(res.format);
-      setFileContent(res.content);
-      setFieldSearch('');
-      setEditorMode(isJsonLikeFormat(res.format) ? 'visual' : 'raw');
+      setEs3Busy(true);
+      const res: SaveReadResult = await window.unitrans.readSaveFile(file.path, game?.id);
+      applyReadResult(file, res);
+      if (res.es3Decrypted && game) {
+        const keys = await window.unitrans.getEs3Keys(game.id);
+        setEs3SavedKeys(keys || []);
+        onNotify(`🔓 Auto-decrypted ${file.relativePath} (${res.es3KeySource || 'ES3'})!`, 'success');
+      }
     } catch (err: any) {
       onNotify(err?.message || 'Could not read save file.', 'error');
+    } finally {
+      setEs3Busy(false);
+    }
+  };
+
+  const handlePickAnySaveFile = async () => {
+    try {
+      const picked: SaveFileInfo | null = await window.unitrans.pickSaveFile();
+      if (!picked) return;
+      setSaveFiles((prev) => (prev.some((f) => f.path === picked.path) ? prev : [picked, ...prev]));
+      await openSaveFile(picked);
+    } catch (err: any) {
+      onNotify(err?.message || 'Could not open file.', 'error');
+    }
+  };
+
+  const handleManualEs3Decrypt = async (overridePassword?: string) => {
+    if (!game || !selectedFile) return;
+    const pw = overridePassword !== undefined ? overridePassword : es3Password;
+    try {
+      setEs3Busy(true);
+      const res: SaveReadResult = await window.unitrans.decryptEs3File(game.id, selectedFile.path, pw);
+      applyReadResult(selectedFile, res);
+      const keys = await window.unitrans.getEs3Keys(game.id);
+      setEs3SavedKeys(keys || []);
+      onNotify(`🔓 Decrypted ${selectedFile.relativePath}!`, 'success');
+    } catch (err: any) {
+      onNotify(err?.message || 'Wrong Easy Save 3 password.', 'error');
+    } finally {
+      setEs3Busy(false);
+    }
+  };
+
+  const handleAutoFindEs3Keys = async () => {
+    if (!game) return;
+    try {
+      setEs3Busy(true);
+      const res = await window.unitrans.findEs3Keys(game.id, selectedFile?.path);
+      setEs3SavedKeys(res.savedKeys || []);
+      if (res.matched && selectedFile) {
+        applyReadResult(selectedFile, res.matched);
+        onNotify(`🔓 Found ES3 key & decrypted (${res.matched.es3KeySource || 'Auto'})!`, 'success');
+      } else if (res.candidates?.length > 0) {
+        setEs3Password(res.candidates[0].password);
+        onNotify(
+          `Scanned ${res.candidates.length} candidate key(s), none decrypted this file. ${res.gameConnected ? 'Try Loading/Saving once in-game so live hook captures the exact key!' : 'Launch the game (Hook) & Load/Save once for auto-capture!'}`,
+          'info'
+        );
+      } else {
+        onNotify(
+          res.gameConnected
+            ? 'No key in ES3Defaults yet — Load or Save once inside the running game to auto-capture!'
+            : 'No ES3Defaults key found offline. Launch the game (Hook) & Load/Save once to capture automatically!',
+          'info'
+        );
+      }
+    } catch (err: any) {
+      onNotify(err?.message || 'Key scan failed.', 'error');
+    } finally {
+      setEs3Busy(false);
+    }
+  };
+
+  const handleExportDecrypted = async () => {
+    if (!selectedFile || !fileContent) return;
+    try {
+      const base = selectedFile.relativePath.split('/').pop() || 'SaveFile';
+      const out = await window.unitrans.exportDecryptedSave(`${base}.decrypted.json`, fileContent);
+      if (out?.path) onNotify(`Exported decrypted JSON to ${out.path}`, 'success');
+    } catch (err: any) {
+      onNotify(err?.message || 'Export failed.', 'error');
     }
   };
 
@@ -224,8 +356,17 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
   const handleSaveFile = async () => {
     if (!game || !selectedFile) return;
     try {
-      await window.unitrans.writeSaveFile(game.id, selectedFile.path, fileContent, fileFormat);
-      onNotify(`Auto-backed up & saved ${selectedFile.relativePath}!`, 'success');
+      const opts =
+        fileFormat === 'es3-encrypted'
+          ? { es3Password, es3Compressed }
+          : undefined;
+      await window.unitrans.writeSaveFile(game.id, selectedFile.path, fileContent, fileFormat, opts);
+      onNotify(
+        fileFormat === 'es3-encrypted'
+          ? `🔒 Auto-backed up, re-encrypted & saved ${selectedFile.relativePath}!`
+          : `Auto-backed up & saved ${selectedFile.relativePath}!`,
+        'success'
+      );
       loadData();
     } catch (err: any) {
       onNotify(err?.message || 'Save failed (verify JSON syntax).', 'error');
@@ -278,7 +419,10 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
   }
 
   const saveFolder = liveStatus?.persistentDataPath || game.persistentDataPath;
-  const canUseVisual = isJsonLikeFormat(fileFormat) && parsedJson !== null;
+  const canUseVisual = isJsonLikeFormat(fileFormat, es3Decrypted) && parsedJson !== null;
+  const canSaveCurrentFile =
+    selectedFile !== null &&
+    (fileFormat === 'es3-encrypted' ? es3Decrypted && es3Password.length > 0 : selectedFile.editable);
 
   return (
     <div className="space-y-4">
@@ -314,6 +458,10 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
         </div>
 
         <div className="flex items-center gap-2">
+          <button onClick={handlePickAnySaveFile} className="btn-secondary text-xs">
+            <FilePlus2 className="h-3.5 w-3.5 text-accent-400" />
+            {t('openAnySaveBtn')}
+          </button>
           {saveFolder && (
             <button onClick={() => window.unitrans.openFolder(saveFolder)} className="btn-secondary text-xs">
               <FolderOpen className="h-3.5 w-3.5" />
@@ -343,8 +491,14 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate font-mono text-xs font-semibold text-slate-200">{f.relativePath}</span>
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-400">
-                      {f.format}
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] uppercase ${
+                        f.format === 'es3-encrypted'
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {f.format === 'es3-encrypted' ? 'ES3 🔒' : f.format}
                     </span>
                   </div>
                   <p className="mt-1 text-[11px] text-slate-500">
@@ -388,8 +542,14 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
                         </button>
                       </div>
                     )}
+                    {es3Decrypted && (
+                      <button onClick={handleExportDecrypted} className="btn-secondary text-xs">
+                        <Download className="h-3.5 w-3.5" />
+                        {t('exportDecryptedBtn')}
+                      </button>
+                    )}
                     <button
-                      disabled={!selectedFile.editable}
+                      disabled={!canSaveCurrentFile}
                       onClick={handleSaveFile}
                       className="btn-primary text-xs"
                     >
@@ -398,6 +558,114 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
                     </button>
                   </div>
                 </div>
+
+                {/* Easy Save 3 (.es3) Unlocked Banner */}
+                {es3Decrypted && (
+                  <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-100 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <Unlock className="h-4 w-4 shrink-0 text-emerald-400 mt-0.5" />
+                      <span>{t('es3UnlockedBanner')}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-emerald-500/20 text-[11px]">
+                      <div className="flex items-center gap-1.5">
+                        <KeyRound className="h-3.5 w-3.5 text-emerald-300" />
+                        <code className="rounded bg-surface-950/70 px-2 py-0.5 text-emerald-300">
+                          {es3ShowPassword ? es3Password : '••••••••'}
+                        </code>
+                        <button
+                          onClick={() => setEs3ShowPassword((v) => !v)}
+                          className="text-slate-300 hover:text-white underline"
+                        >
+                          {es3ShowPassword ? (
+                            <span className="inline-flex items-center gap-0.5"><EyeOff className="h-3 w-3" /> {t('es3HideKeyBtn')}</span>
+                          ) : (
+                            <span className="inline-flex items-center gap-0.5"><Eye className="h-3 w-3" /> {t('es3ShowKeyBtn')}</span>
+                          )}
+                        </button>
+                        <button
+                          onClick={() => {
+                            navigator.clipboard?.writeText(es3Password);
+                            onNotify('Copied ES3 password to clipboard!', 'info');
+                          }}
+                          className="text-slate-300 hover:text-white underline inline-flex items-center gap-0.5"
+                        >
+                          <Copy className="h-3 w-3" /> {t('es3CopyKeyBtn')}
+                        </button>
+                      </div>
+                      {es3KeySource && (
+                        <span className="text-slate-300">
+                          {t('es3KeySourceLabel')}: <b>{es3KeySource}</b>
+                        </span>
+                      )}
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer ml-auto text-emerald-200">
+                        <input
+                          type="checkbox"
+                          checked={es3Compressed}
+                          onChange={(e) => setEs3Compressed(e.target.checked)}
+                          className="accent-emerald-500"
+                        />
+                        {t('es3GzipLabel')}
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {/* Easy Save 3 (.es3) Locked / Unlock Panel */}
+                {!es3Decrypted && es3CandidatePossible && (
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3">
+                    <div className="flex items-start gap-2.5">
+                      <KeyRound className="h-5 w-5 shrink-0 text-amber-400 mt-0.5" />
+                      <div>
+                        <p className="text-xs font-bold text-amber-200">{t('es3LockedTitle')}</p>
+                        <p className="mt-0.5 text-[11px] text-amber-100/80">{t('es3LockedDesc')}</p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        value={es3Password}
+                        onChange={(e) => setEs3Password(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && handleManualEs3Decrypt()}
+                        placeholder={t('es3PasswordPlaceholder')}
+                        className="input-dark flex-1 min-w-[220px] font-mono text-xs"
+                      />
+                      <button
+                        disabled={es3Busy || !es3Password}
+                        onClick={() => handleManualEs3Decrypt()}
+                        className="btn-primary text-xs"
+                      >
+                        <Unlock className="h-3.5 w-3.5" />
+                        {t('es3DecryptBtn')}
+                      </button>
+                      <button
+                        disabled={es3Busy}
+                        onClick={handleAutoFindEs3Keys}
+                        className="btn-secondary text-xs border-amber-500/40 text-amber-200 hover:bg-amber-500/20"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+                        {t('es3AutoFindBtn')}
+                      </button>
+                    </div>
+
+                    {es3SavedKeys.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-slate-400">{t('es3FoundKeysLabel')}:</span>
+                        {es3SavedKeys.map((k) => (
+                          <button
+                            key={k.password}
+                            onClick={() => handleManualEs3Decrypt(k.password)}
+                            className="rounded-md bg-surface-900 border border-slate-700 hover:border-amber-400 px-2 py-0.5 font-mono text-amber-200 transition"
+                            title={k.source}
+                          >
+                            {k.password}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <p className="text-[11px] text-slate-300/90">{t('es3LiveTip')}</p>
+                  </div>
+                )}
 
                 {hasEncryptedFields && (
                   <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-100 flex items-start gap-2.5">
@@ -472,7 +740,7 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
                   <textarea
                     value={fileContent}
                     onChange={(e) => setFileContent(e.target.value)}
-                    readOnly={!selectedFile.editable}
+                    readOnly={!canSaveCurrentFile}
                     className="input-dark flex-1 min-h-[420px] font-mono text-xs leading-relaxed"
                     spellCheck={false}
                   />

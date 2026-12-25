@@ -24,6 +24,7 @@ namespace UniTrans.IL2CPP
         internal Il2CppFontPatcher FontPatcher { get; private set; }
         internal Il2CppTextHooks TextHooks { get; private set; }
         internal ManagedInspectorEngine Inspector { get; private set; }
+        internal Il2CppEs3KeyHook Es3Hook { get; private set; }
         internal IpcClient Ipc { get; private set; }
 
         private Harmony _harmony;
@@ -63,12 +64,22 @@ namespace UniTrans.IL2CPP
 
             _harmony = new Harmony("com.unitrans.studio.il2cpp.hooks");
             TextHooks.Install(_harmony);
+            Es3Hook = new Il2CppEs3KeyHook();
+            Es3Hook.Install(_harmony, (pw, src) =>
+            {
+                Ipc.Send(new Dictionary<string, object>
+                {
+                    ["type"] = "es3_key_discovered",
+                    ["password"] = pw,
+                    ["source"] = src
+                });
+            }, msg => Log.LogInfo(msg));
             InstallMainThreadPump(_harmony);
             EnsureRunInBackground(_harmony);
 
             Ipc.Start();
 
-            Log.LogInfo($"UniTrans Studio IL2CPP v1.2.4 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
+            Log.LogInfo($"UniTrans Studio IL2CPP v1.3.0 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
         }
 
         private void EnsureRunInBackground(Harmony harmony)
@@ -457,6 +468,16 @@ namespace UniTrans.IL2CPP
                         msg.GetString("methodName", ""),
                         msg.GetList("args"));
                     Ipc.SendResponse(reqId, ok, new Dictionary<string, object> { ["returnValue"] = ret ?? "" }, err);
+                    break;
+                }
+                case "es3_get_keys":
+                {
+                    var keys = Es3Hook != null ? Es3Hook.CollectAllKeys() : new List<Dictionary<string, object>>();
+                    Ipc.SendResponse(reqId, true, new Dictionary<string, object>
+                    {
+                        ["hasEs3"] = Es3Hook != null && Es3Hook.HasEs3,
+                        ["keys"] = keys
+                    });
                     break;
                 }
                 case "playerprefs_set":

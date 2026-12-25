@@ -24,7 +24,11 @@ import {
 } from '../electron/services/richTextMasker';
 import {
   computeUnityPlayerPrefsHash,
+  decryptEs3Buffer,
+  encryptEs3Buffer,
+  extractEs3CandidatesFromBuffer,
   SaveInspectorService,
+  scanGameAssetsForEs3Passwords,
   stripUnityPrefHash,
 } from '../electron/services/saveInspector';
 import { ProfileStore } from '../electron/services/profileStore';
@@ -358,6 +362,97 @@ describe('Save Inspector & Unity PlayerPrefs Utilities', () => {
 
     const read2 = inspector.readSaveFile(saveFile);
     expect(JSON.parse(read2.content).data.m_player.m_parameters[0].m_value).toBe(999999);
+  });
+
+  it('encrypts, auto-decrypts (plain & GZip), edits, and restores Easy Save 3 (.es3) AES-128-CBC files', () => {
+    const dataDir = makeTempDir('unitrans-es3-data-');
+    const saveDir = makeTempDir('unitrans-es3-save-');
+    const store = new ProfileStore(dataDir);
+    const inspector = new SaveInspectorService(store);
+
+    const password = 'wanzg!P*k';
+    const sampleJson = JSON.stringify({
+      money: { __type: 'int', value: 345143 },
+      affection: { __type: 'float', value: 42.5 },
+    });
+
+    // 1. Plain AES-128-CBC (uncompressed) round-trip + wrong password rejection
+    const plainEs3 = encryptEs3Buffer(sampleJson, password, false);
+    expect(decryptEs3Buffer(plainEs3, 'wrong_password')).toBeNull();
+    const decPlain = decryptEs3Buffer(plainEs3, password);
+    expect(decPlain).not.toBeNull();
+    expect(decPlain!.compressed).toBe(false);
+    expect(JSON.parse(decPlain!.content).money.value).toBe(345143);
+
+    // 2. GZip + AES-128-CBC round-trip via SaveInspectorService with auto-decrypt, re-encrypt, and backup restore
+    const gzEs3File = path.join(saveDir, 'SaveFile.es3');
+    fs.writeFileSync(gzEs3File, encryptEs3Buffer(sampleJson, password, true));
+
+    expect(inspector.detectSaveFormat(gzEs3File)).toBe('es3-encrypted');
+    const autoRead = inspector.readSaveFile(gzEs3File, [
+      { password: 'password', source: 'default' },
+      { password, source: 'resources.assets (ES3Defaults)' },
+    ]);
+    expect(autoRead.format).toBe('es3-encrypted');
+    expect(autoRead.es3Decrypted).toBe(true);
+    expect(autoRead.es3Compressed).toBe(true);
+    expect(autoRead.es3Password).toBe(password);
+    expect(JSON.parse(autoRead.content).money.value).toBe(345143);
+
+    const edited = JSON.stringify({
+      money: { __type: 'int', value: 999999 },
+      affection: { __type: 'float', value: 100 },
+    });
+    const backup = inspector.writeSaveFileWithBackup('es3game', gzEs3File, edited, 'es3-encrypted', {
+      es3Password: password,
+      es3Compressed: true,
+    });
+    expect(fs.existsSync(backup.backupPath)).toBe(true);
+
+    const reRead = inspector.tryDecryptEs3File(gzEs3File, password);
+    expect(reRead?.es3Compressed).toBe(true);
+    expect(JSON.parse(reRead!.content).money.value).toBe(999999);
+
+    expect(inspector.restoreBackup('es3game', backup.id)).toBe(true);
+    const restored = inspector.tryDecryptEs3File(gzEs3File, password);
+    expect(JSON.parse(restored!.content).money.value).toBe(345143);
+  });
+
+  it('extracts ES3Defaults encryption password from Unity binary resources.assets', () => {
+    // Build exact Unity 4-byte aligned binary record matching real resources.assets ES3Defaults layout
+    const pad4 = (s: string) => {
+      const b = Buffer.from(s, 'utf-8');
+      const lenBuf = Buffer.alloc(4);
+      lenBuf.writeUInt32LE(b.length, 0);
+      const padLen = (4 - (b.length % 4)) % 4;
+      return Buffer.concat([lenBuf, b, Buffer.alloc(padLen, 0)]);
+    };
+    const intBuf = (n: number) => {
+      const b = Buffer.alloc(4);
+      b.writeInt32LE(n, 0);
+      return b;
+    };
+
+    const assetRecord = Buffer.concat([
+      Buffer.alloc(16, 0),
+      pad4('ES3Defaults'),
+      intBuf(0), // location = File
+      pad4('SaveFile.es3'),
+      intBuf(1), // encryptionType = AES
+      intBuf(1), // compressionType = Gzip
+      pad4('t36gref9u84y7f43g'),
+      Buffer.alloc(32, 0),
+    ]);
+
+    const hits = extractEs3CandidatesFromBuffer(assetRecord, 'resources.assets');
+    expect(hits.some((h) => h.password === 't36gref9u84y7f43g')).toBe(true);
+
+    const gameDir = makeTempDir('unitrans-es3-assets-');
+    const dataDir = path.join(gameDir, 'MyGame_Data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'resources.assets'), assetRecord);
+    const scanned = scanGameAssetsForEs3Passwords(gameDir, dataDir);
+    expect(scanned.some((h) => h.password === 't36gref9u84y7f43g')).toBe(true);
   });
 
   it('discovers saves inside *_Data/*.dat and BackupsFile_* folders automatically', () => {

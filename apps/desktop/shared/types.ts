@@ -143,8 +143,24 @@ export interface SaveFileInfo {
   relativePath: string;
   size: number;
   modifiedAt: string;
-  format: 'json' | 'gzip-json' | 'header-gzip-json' | 'xml' | 'text' | 'binary';
+  format: 'json' | 'gzip-json' | 'header-gzip-json' | 'es3-encrypted' | 'xml' | 'text' | 'binary';
   editable: boolean;
+}
+
+export interface Es3KeyRecord {
+  password: string;
+  source: string;
+  updatedAt: string;
+}
+
+export interface SaveReadResult {
+  format: SaveFileInfo['format'];
+  content: string;
+  es3Decrypted?: boolean;
+  es3Password?: string;
+  es3Compressed?: boolean;
+  es3KeySource?: string;
+  es3CandidatePossible?: boolean;
 }
 
 export interface SaveBackupInfo {

@@ -58,11 +58,24 @@ const api = {
   getStatBookmarks: (gameId: string) => ipcRenderer.invoke('stats:bookmarks-get', gameId),
   saveStatBookmarks: (gameId: string, list: any[]) => ipcRenderer.invoke('stats:bookmarks-save', gameId, list),
 
-  // Save Inspector & PlayerPrefs
+  // Save Inspector, Easy Save 3 (.es3) Decrypt/Encrypt & PlayerPrefs
   listSaveFiles: (gameId: string) => ipcRenderer.invoke('saves:list', gameId),
-  readSaveFile: (filePath: string) => ipcRenderer.invoke('saves:read', filePath),
-  writeSaveFile: (gameId: string, filePath: string, content: string, format: string) =>
-    ipcRenderer.invoke('saves:write', gameId, filePath, content, format),
+  pickSaveFile: () => ipcRenderer.invoke('saves:pick-file'),
+  readSaveFile: (filePath: string, gameId?: string) => ipcRenderer.invoke('saves:read', filePath, gameId),
+  decryptEs3File: (gameId: string, filePath: string, password: string) =>
+    ipcRenderer.invoke('saves:es3-decrypt', gameId, filePath, password),
+  findEs3Keys: (gameId: string, filePath?: string) =>
+    ipcRenderer.invoke('saves:es3-find-keys', gameId, filePath),
+  getEs3Keys: (gameId: string) => ipcRenderer.invoke('saves:es3-get-keys', gameId),
+  exportDecryptedSave: (defaultName: string, content: string) =>
+    ipcRenderer.invoke('saves:export-decrypted', defaultName, content),
+  writeSaveFile: (
+    gameId: string,
+    filePath: string,
+    content: string,
+    format: string,
+    options?: { es3Password?: string; es3Compressed?: boolean }
+  ) => ipcRenderer.invoke('saves:write', gameId, filePath, content, format, options),
   listSaveBackups: (gameId: string) => ipcRenderer.invoke('saves:backups', gameId),
   restoreSaveBackup: (gameId: string, backupId: string) =>
     ipcRenderer.invoke('saves:restore', gameId, backupId),
