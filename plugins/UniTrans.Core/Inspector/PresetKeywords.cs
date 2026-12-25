@@ -78,7 +78,8 @@ namespace UniTrans.Core.Inspector
             "button", "toggle", "dropdown", "inputfield", "layout", "graphic", "renderer", "collider",
             "rigidbody", "animator", "animation", "audio", "camera", "light", "particle", "mesh",
             "shader", "material", "texture", "sprite", "font", "eventtrigger", "eventsystem",
-            "mask", "shadow", "outline", "tooltip", "windowui", "uipanel", "uitext", "hud"
+            "mask", "shadow", "outline", "tooltip", "windowui", "uipanel", "uitext", "hud",
+            "adx2", "criware", "criatom", "crifs", "fmod", "wwise"
         };
 
         public static bool IsHeavyNonGameplayType(Type type)
@@ -91,7 +92,8 @@ namespace UniTrans.Core.Inspector
                 full.StartsWith("unityengine.u2d") || full.StartsWith("unityengine.audio") ||
                 full.Contains("fontasset") || full.Contains("spriteasset") || full.Contains("atlasasset") ||
                 full.Contains("meshrenderer") || full.Contains("material") || full.Contains("texture") ||
-                full.Contains("audioclip") || full.Contains("animationclip") || full.Contains("shader"))
+                full.Contains("audioclip") || full.Contains("animationclip") || full.Contains("shader") ||
+                full.Contains("adx2") || full.Contains("criware") || full.Contains("criatom") || full.Contains("crifs"))
             {
                 return true;
             }

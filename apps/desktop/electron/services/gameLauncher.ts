@@ -10,18 +10,23 @@ interface ManifestRecord {
   backend: UnityBackend;
   arch: CpuArch;
   installedBepInEx: boolean;
+  bepinexBuild?: number;
   addedPaths: string[];
 }
 
 // Official BepInEx release download URLs
+// Note: Unity 6.2+ (6000.2.x, IL2CPP Metadata v31) requires BepInEx 6 >= be.794 to avoid
+// GenericMethod_GetMethod_Hook AccessViolationException during IL2CPPChainloader startup.
+export const BEPINEX_IL2CPP_BUILD = 794;
+
 const BEPINEX_MONO_URLS: Record<'x64' | 'x86', string> = {
   x64: 'https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip',
   x86: 'https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x86_5.4.23.2.zip',
 };
 
 const BEPINEX_IL2CPP_URLS: Record<'x64' | 'x86', string> = {
-  x64: 'https://builds.bepinex.dev/projects/bepinex_be/725/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.725%2Be1974e2.zip',
-  x86: 'https://builds.bepinex.dev/projects/bepinex_be/725/BepInEx-Unity.IL2CPP-win-x86-6.0.0-be.725%2Be1974e2.zip',
+  x64: 'https://builds.bepinex.dev/projects/bepinex_be/794/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.794%2B54792c7.zip',
+  x86: 'https://builds.bepinex.dev/projects/bepinex_be/794/BepInEx-Unity.IL2CPP-win-x86-6.0.0-be.794%2B54792c7.zip',
 };
 
 /**
@@ -41,6 +46,9 @@ export class GameLauncherService {
   }
 
   public getRuntimeZipPath(backend: 'mono' | 'il2cpp', arch: 'x64' | 'x86'): string {
+    if (backend === 'il2cpp') {
+      return path.join(this.runtimesDir, `bepinex-il2cpp-be${BEPINEX_IL2CPP_BUILD}-${arch}.zip`);
+    }
     return path.join(this.runtimesDir, `bepinex-${backend}-${arch}.zip`);
   }
 
@@ -108,15 +116,47 @@ export class GameLauncherService {
 
     const addedPaths: string[] = [];
     let installedBepInEx = false;
+    let existingManifest: ManifestRecord | null = null;
+    if (fs.existsSync(manifestPath)) {
+      try {
+        existingManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as ManifestRecord;
+      } catch {
+        existingManifest = null;
+      }
+    }
 
     const bepInExDir = path.join(gameDir, 'BepInEx');
-    if (!fs.existsSync(bepInExDir)) {
+    const needsIl2CppUpgrade =
+      backend === 'il2cpp' &&
+      fs.existsSync(bepInExDir) &&
+      existingManifest?.installedBepInEx === true &&
+      (existingManifest.bepinexBuild ?? 0) < BEPINEX_IL2CPP_BUILD;
+
+    if (!fs.existsSync(bepInExDir) || needsIl2CppUpgrade) {
       let zipPath = this.getRuntimeZipPath(backend, arch);
       if (!fs.existsSync(zipPath)) {
         zipPath = await this.downloadBepInExRuntime(backend, arch, onProgress);
       }
 
-      onProgress?.(`Đang giải nén BepInEx ${backend.toUpperCase()} (${arch}) vào thư mục game...`);
+      if (needsIl2CppUpgrade) {
+        onProgress?.(
+          `Đang tự động nâng cấp BepInEx IL2CPP lên build ${BEPINEX_IL2CPP_BUILD} (hỗ trợ Unity 6.0–6.2+)...`
+        );
+        // Remove stale core/interop/dotnet from older BepInEx build while preserving plugins & user configs
+        for (const stale of [
+          path.join(bepInExDir, 'core'),
+          path.join(bepInExDir, 'interop'),
+          path.join(bepInExDir, 'unity-libs'),
+          path.join(gameDir, 'dotnet'),
+        ]) {
+          if (fs.existsSync(stale)) {
+            fs.rmSync(stale, { recursive: true, force: true });
+          }
+        }
+      } else {
+        onProgress?.(`Đang giải nén BepInEx ${backend.toUpperCase()} (${arch}) vào thư mục game...`);
+      }
+
       const zip = new AdmZip(zipPath);
       for (const entry of zip.getEntries()) {
         const outPath = path.join(gameDir, entry.entryName);
@@ -173,13 +213,14 @@ export class GameLauncherService {
       'utf-8'
     );
 
-    if (!fs.existsSync(manifestPath)) {
+    if (!existingManifest || needsIl2CppUpgrade) {
       const manifest: ManifestRecord = {
         installedAt: new Date().toISOString(),
         backend,
         arch,
-        installedBepInEx,
-        addedPaths,
+        installedBepInEx: existingManifest ? existingManifest.installedBepInEx : installedBepInEx,
+        bepinexBuild: backend === 'il2cpp' ? BEPINEX_IL2CPP_BUILD : undefined,
+        addedPaths: existingManifest ? Array.from(new Set([...(existingManifest.addedPaths || []), ...addedPaths])) : addedPaths,
       };
       fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf-8');
     }

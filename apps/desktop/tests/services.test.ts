@@ -29,6 +29,8 @@ import {
 } from '../electron/services/saveInspector';
 import { ProfileStore } from '../electron/services/profileStore';
 import { BridgeServer } from '../electron/services/bridgeServer';
+import { BEPINEX_IL2CPP_BUILD, GameLauncherService } from '../electron/services/gameLauncher';
+import AdmZip from 'adm-zip';
 
 const tempDirs: string[] = [];
 
@@ -443,5 +445,80 @@ describe('BridgeServer Loopback TCP NDJSON IPC', () => {
       client.destroy();
       bridge.stop();
     }
+  });
+});
+
+describe('GameLauncherService BepInEx 6 IL2CPP Auto-Upgrade', () => {
+  it('auto-upgrades legacy be.725 IL2CPP installs to latest Unity 6.2-safe build while preserving plugins', async () => {
+    const dataDir = makeTempDir('unitrans-launcher-data-');
+    const gameDir = makeTempDir('unitrans-launcher-game-');
+    const pluginsRoot = makeTempDir('unitrans-compiled-plugins-');
+    fs.mkdirSync(path.join(pluginsRoot, 'il2cpp'), { recursive: true });
+    fs.writeFileSync(path.join(pluginsRoot, 'il2cpp', 'UniTrans.IL2CPP.dll'), 'il2cpp-v125');
+    fs.writeFileSync(path.join(pluginsRoot, 'il2cpp', 'UniTrans.Core.dll'), 'core-v125');
+
+    // Simulate legacy be.725 installation + custom user plugin
+    fs.mkdirSync(path.join(gameDir, 'BepInEx', 'core'), { recursive: true });
+    fs.mkdirSync(path.join(gameDir, 'BepInEx', 'interop'), { recursive: true });
+    fs.mkdirSync(path.join(gameDir, 'BepInEx', 'plugins', 'OtherMod'), { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'BepInEx', 'core', 'old-725.marker'), 'stale');
+    fs.writeFileSync(path.join(gameDir, 'BepInEx', 'interop', 'stale-interop.dll'), 'stale');
+    fs.writeFileSync(path.join(gameDir, 'BepInEx', 'plugins', 'OtherMod', 'mod.dll'), 'keep-me');
+    fs.writeFileSync(
+      path.join(gameDir, 'unitrans_manifest.json'),
+      JSON.stringify({
+        installedAt: '2026-12-24T00:00:00.000Z',
+        backend: 'il2cpp',
+        arch: 'x64',
+        installedBepInEx: true,
+        addedPaths: ['winhttp.dll'],
+      })
+    );
+
+    const store = new ProfileStore(dataDir);
+    const launcher = new GameLauncherService(store, pluginsRoot, pluginsRoot);
+
+    // Stage a mock be.794 zip in the versioned runtime cache path
+    const zipPath = launcher.getRuntimeZipPath('il2cpp', 'x64');
+    expect(path.basename(zipPath)).toBe(`bepinex-il2cpp-be${BEPINEX_IL2CPP_BUILD}-x64.zip`);
+    const z = new AdmZip();
+    z.addFile('BepInEx/core/new-794.marker', Buffer.from('fresh-794'));
+    z.writeZip(zipPath);
+
+    await launcher.prepareAndDeploy({
+      id: 'fallen_test',
+      name: 'fallen',
+      exePath: path.join(gameDir, 'fallen.exe'),
+      gameDir,
+      dataDir: path.join(gameDir, 'fallen_Data'),
+      backend: 'il2cpp',
+      arch: 'x64',
+      unityVersion: '6000.2.6f2',
+      companyName: 'cultparthia',
+      productName: 'fallen',
+      persistentDataPath: '',
+      hasExistingBepInEx: true,
+      hasUniTransPlugin: true,
+      hasXUnityConflict: false,
+      addedAt: new Date().toISOString(),
+      runtimeConfig: {
+        sourceLang: 'ja',
+        targetLang: 'vi',
+        translateNonJapanese: true,
+        translationEnabled: true,
+        autoResizeUi: true,
+        forceFontOverride: true,
+        fontOverrideName: 'Segoe UI',
+        fontScale: 1,
+      },
+    });
+
+    // Old be.725 core & stale interop removed, new be.794 extracted, other mods preserved, manifest upgraded!
+    expect(fs.existsSync(path.join(gameDir, 'BepInEx', 'core', 'old-725.marker'))).toBe(false);
+    expect(fs.existsSync(path.join(gameDir, 'BepInEx', 'interop', 'stale-interop.dll'))).toBe(false);
+    expect(fs.existsSync(path.join(gameDir, 'BepInEx', 'core', 'new-794.marker'))).toBe(true);
+    expect(fs.existsSync(path.join(gameDir, 'BepInEx', 'plugins', 'OtherMod', 'mod.dll'))).toBe(true);
+    const updatedManifest = JSON.parse(fs.readFileSync(path.join(gameDir, 'unitrans_manifest.json'), 'utf-8'));
+    expect(updatedManifest.bepinexBuild).toBe(BEPINEX_IL2CPP_BUILD);
   });
 });
