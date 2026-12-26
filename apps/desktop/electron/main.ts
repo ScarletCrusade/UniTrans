@@ -20,6 +20,7 @@ import { GameLauncherService } from './services/gameLauncher';
 import { SaveInspectorService, scanGameAssetsForEs3Passwords } from './services/saveInspector';
 import { maskRichText, unmaskRichText } from './services/richTextMasker';
 import { detectSteamMetaForExe, scanSteamUnityGames } from './services/steamScanner';
+import { UncensorPatchManager } from './services/uncensorPatchManager';
 
 const APP_AUTHOR = 'ScarletCrusade';
 const APP_REPO_URL = 'https://github.com/ScarletCrusade/UniTrans';
@@ -49,6 +50,7 @@ const translationHub = new TranslationHub();
 const bridge = new BridgeServer(store, translationHub);
 const launcher = new GameLauncherService(store, REPO_ROOT, PACKAGED_PLUGINS_DIR);
 const saveInspector = new SaveInspectorService(store);
+const uncensorPatches = new UncensorPatchManager(store);
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -194,12 +196,106 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('games:update', (_ev, profile: UnityGameProfile) => {
     const games = store.upsertGame(profile);
+    launcher.syncUnmosaicFlagOnDisk(profile, Boolean(profile.runtimeConfig.unmosaicEnabled));
     // Push live runtime config update if game is currently running
     bridge.sendOneWay(profile.id, {
       type: 'set_config',
       ...profile.runtimeConfig,
     });
     return games;
+  });
+
+  ipcMain.handle('games:install-unmosaic', async (_ev, gameId: string) => {
+    const games = store.getGames();
+    const game = games.find((g) => g.id === gameId);
+    if (!game) throw new Error('Không tìm thấy game trong thư viện.');
+    game.runtimeConfig.unmosaicEnabled = true;
+    await launcher.prepareAndDeploy(game, (msg) =>
+      broadcast('app:log', { time: new Date().toISOString(), message: msg })
+    );
+    game.hasUniTransPlugin = true;
+    game.hasExistingBepInEx = true;
+    store.saveGames(games);
+
+    // If game is running live, activate & sweep immediately!
+    let sweepResult: any = null;
+    if (bridge.getSession(gameId)?.connected) {
+      bridge.sendOneWay(gameId, { type: 'set_config', unmosaicEnabled: true });
+      try {
+        sweepResult = await bridge.sendRpc(gameId, { type: 'unmosaic_sweep' }, 10000);
+      } catch {
+        // ignore if sweep timed out
+      }
+    }
+    return { ok: true, games: store.getGames(), sweepResult };
+  });
+
+  ipcMain.handle('games:restore-unmosaic', (_ev, gameId: string) => {
+    const games = store.getGames();
+    const game = games.find((g) => g.id === gameId);
+    if (!game) throw new Error('Không tìm thấy game trong thư viện.');
+    game.runtimeConfig.unmosaicEnabled = false;
+    store.saveGames(games);
+    launcher.syncUnmosaicFlagOnDisk(game, false);
+    if (bridge.getSession(gameId)?.connected) {
+      bridge.sendOneWay(gameId, { type: 'set_config', unmosaicEnabled: false });
+    }
+    return { ok: true, games: store.getGames() };
+  });
+
+  // === External Community Uncensor Patch Manager (with Auto-Backup & 1-Click Restore) ===
+  ipcMain.handle('uncensor:list-patches', (_ev, gameId?: string) => {
+    if (gameId) return uncensorPatches.listPatches(gameId);
+    const map: Record<string, ReturnType<UncensorPatchManager['listPatches']>> = {};
+    for (const g of store.getGames()) {
+      const list = uncensorPatches.listPatches(g.id);
+      if (list.length > 0) map[g.id] = list;
+    }
+    return map;
+  });
+
+  ipcMain.handle('uncensor:pick-patch-file', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Chọn file Patch Uncensor (.zip, .dll, .assets, .bundle...)',
+      filters: [
+        { name: 'Uncensor Patch Archives & Files', extensions: ['zip', 'dll', 'assets', 'bundle', 'unity3d', 'resource'] },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+      properties: ['openFile'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('uncensor:pick-patch-folder', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Chọn thư mục chứa Patch Uncensor',
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('uncensor:install-patch', (_ev, gameId: string, sourcePath: string) => {
+    const game = store.getGames().find((g) => g.id === gameId);
+    if (!game) throw new Error('Không tìm thấy game trong thư viện.');
+    const summary = uncensorPatches.installFromSource(game, sourcePath);
+    broadcast('app:log', {
+      time: new Date().toISOString(),
+      message: `[UncensorPatch] Installed "${summary.patchName}" (${summary.totalFiles} files: ${summary.overwrittenCount} backed up & overwritten, ${summary.addedCount} added).`,
+    });
+    return { summary, patches: uncensorPatches.listPatches(gameId) };
+  });
+
+  ipcMain.handle('uncensor:restore-patches', (_ev, gameId: string) => {
+    const game = store.getGames().find((g) => g.id === gameId);
+    if (!game) throw new Error('Không tìm thấy game trong thư viện.');
+    const result = uncensorPatches.restoreAllPatches(game);
+    broadcast('app:log', {
+      time: new Date().toISOString(),
+      message: `[UncensorPatch] Restored "${game.name}" to original state (${result.restoredFiles} original files restored, ${result.removedFiles} patch files removed).`,
+    });
+    return { ...result, patches: uncensorPatches.listPatches(gameId) };
   });
 
   ipcMain.handle('games:remove', (_ev, gameId: string) => store.removeGame(gameId));

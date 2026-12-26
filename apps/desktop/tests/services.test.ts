@@ -45,6 +45,10 @@ import {
   parseLibraryFoldersVdf,
   scanSteamUnityGames,
 } from '../electron/services/steamScanner';
+import {
+  resolvePatchTargetRelPaths,
+  UncensorPatchManager,
+} from '../electron/services/uncensorPatchManager';
 import AdmZip from 'adm-zip';
 
 const tempDirs: string[] = [];
@@ -795,5 +799,73 @@ describe('Valve Steam Library Unity Game Scanner', () => {
     writeMinimalPe(standaloneExe, 'x64');
     fs.writeFileSync(path.join(standalone, 'steam_appid.txt'), '987654', 'utf-8');
     expect(detectSteamMetaForExe(standaloneExe)).toBeNull();
+  });
+});
+
+describe('External Uncensor Patch Manager (Smart Alignment, Auto-Backup & LIFO Restore)', () => {
+  it('unwraps wrapper folders, aligns Unity _Data/StreamingAssets/DLLs, rejects Zip-Slip, and restores stacked patches byte-for-byte', () => {
+    const dataDir = makeTempDir('unitrans-patch-store-');
+    const gameDir = makeTempDir('unitrans-patch-game-');
+    const unityData = path.join(gameDir, 'Mad Island_Data');
+    fs.mkdirSync(path.join(unityData, 'StreamingAssets'), { recursive: true });
+
+    const origResources = Buffer.from('ORIGINAL_RESOURCES_ASSETS_V1');
+    const resourcesPath = path.join(unityData, 'resources.assets');
+    fs.writeFileSync(resourcesPath, origResources);
+
+    // 1. Verify Zip-Slip rejection + smart path alignment
+    const mapped = resolvePatchTargetRelPaths(
+      [
+        'MadIsland_Uncensor_v1/Mad Island_Data/resources.assets',
+        'MadIsland_Uncensor_v1/BepInEx/plugins/UncensorMod.dll',
+        '../evil_escape.dll',
+      ],
+      gameDir,
+      unityData
+    );
+    expect(mapped.get('MadIsland_Uncensor_v1/Mad Island_Data/resources.assets')).toBe('Mad Island_Data/resources.assets');
+    expect(mapped.get('MadIsland_Uncensor_v1/BepInEx/plugins/UncensorMod.dll')).toBe('BepInEx/plugins/UncensorMod.dll');
+    expect(mapped.has('../evil_escape.dll')).toBe(false);
+
+    // 2. Build a real .zip uncensor patch overwriting resources.assets & adding a BepInEx plugin
+    const zipSrc = path.join(makeTempDir('unitrans-patch-zips-'), 'MadIsland_Uncensor.zip');
+    const z = new AdmZip();
+    z.addFile('WrapperDir/Mad Island_Data/resources.assets', Buffer.from('PATCHED_UNCENSOR_V1'));
+    z.addFile('WrapperDir/BepInEx/plugins/ExtraUncensor.dll', Buffer.from('EXTRA_PLUGIN_BYTES'));
+    z.writeZip(zipSrc);
+
+    const store = new ProfileStore(dataDir);
+    const mgr = new UncensorPatchManager(store);
+    const gameProfile: any = {
+      id: 'mad_island_test',
+      name: 'Mad Island',
+      exePath: path.join(gameDir, 'Mad Island.exe'),
+      gameDir,
+      dataDir: unityData,
+    };
+
+    const sum1 = mgr.installFromSource(gameProfile, zipSrc);
+    expect(sum1.totalFiles).toBe(2);
+    expect(sum1.overwrittenCount).toBe(1);
+    expect(sum1.addedCount).toBe(1);
+    expect(fs.readFileSync(resourcesPath, 'utf-8')).toBe('PATCHED_UNCENSOR_V1');
+    expect(fs.existsSync(path.join(gameDir, 'BepInEx', 'plugins', 'ExtraUncensor.dll'))).toBe(true);
+
+    // 3. Install a SECOND stacked patch folder overwriting resources.assets again
+    const patchDir2 = makeTempDir('unitrans-patch-dir2-');
+    fs.writeFileSync(path.join(patchDir2, 'resources.assets'), 'PATCHED_UNCENSOR_V2');
+    const sum2 = mgr.installFromSource(gameProfile, patchDir2);
+    expect(sum2.overwrittenCount).toBe(1);
+    expect(fs.readFileSync(resourcesPath, 'utf-8')).toBe('PATCHED_UNCENSOR_V2');
+    expect(mgr.listPatches('mad_island_test').length).toBe(2);
+
+    // 4. 1-click Restore Original (LIFO reverse order) restores exact ORIGINAL_RESOURCES_ASSETS_V1 and cleans up added files!
+    const restored = mgr.restoreAllPatches(gameProfile);
+    expect(restored.patchesRemoved).toBe(2);
+    expect(restored.restoredFiles).toBe(2);
+    expect(restored.removedFiles).toBe(1);
+    expect(fs.readFileSync(resourcesPath).equals(origResources)).toBe(true);
+    expect(fs.existsSync(path.join(gameDir, 'BepInEx', 'plugins', 'ExtraUncensor.dll'))).toBe(false);
+    expect(mgr.listPatches('mad_island_test').length).toBe(0);
   });
 });

@@ -240,6 +240,19 @@ export class GameLauncherService {
     }
   }
 
+  public syncUnmosaicFlagOnDisk(game: UnityGameProfile, enabled: boolean): boolean {
+    const cfgPath = path.join(game.gameDir, 'BepInEx', 'plugins', 'UniTrans', 'unitrans_runtime.json');
+    if (!fs.existsSync(cfgPath)) return false;
+    try {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      cfg.unmosaicEnabled = enabled;
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf-8');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   public launchGame(game: UnityGameProfile): { pid: number; launchMode: 'direct' } {
     if (!fs.existsSync(game.exePath)) {
       throw new Error(`Không tìm thấy file game: ${game.exePath}`);

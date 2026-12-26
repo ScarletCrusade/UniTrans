@@ -34,6 +34,16 @@ const api = {
   deployAndLaunch: (gameId: string, options?: { directExe?: boolean }) =>
     ipcRenderer.invoke('games:deploy-and-launch', gameId, options),
   cleanUnhook: (gameId: string) => ipcRenderer.invoke('games:clean-unhook', gameId),
+  installUnmosaic: (gameId: string) => ipcRenderer.invoke('games:install-unmosaic', gameId),
+  restoreUnmosaic: (gameId: string) => ipcRenderer.invoke('games:restore-unmosaic', gameId),
+
+  // External Uncensor Patch Manager (with Auto-Backup & Restore)
+  listUncensorPatches: (gameId?: string) => ipcRenderer.invoke('uncensor:list-patches', gameId),
+  pickUncensorPatchFile: () => ipcRenderer.invoke('uncensor:pick-patch-file'),
+  pickUncensorPatchFolder: () => ipcRenderer.invoke('uncensor:pick-patch-folder'),
+  installUncensorPatch: (gameId: string, sourcePath: string) =>
+    ipcRenderer.invoke('uncensor:install-patch', gameId, sourcePath),
+  restoreUncensorPatches: (gameId: string) => ipcRenderer.invoke('uncensor:restore-patches', gameId),
 
   // Live Bridge
   getConnectedGames: () => ipcRenderer.invoke('bridge:connected-games'),

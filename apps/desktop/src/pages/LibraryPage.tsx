@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Upload,
   Play,
@@ -17,12 +17,16 @@ import {
   X,
   ExternalLink,
   Eye,
+  RotateCcw,
+  PackagePlus,
+  FolderPlus,
 } from 'lucide-react';
 import {
   ConnectedGameStatus,
   RuntimeStatusInfo,
   SteamScanResult,
   SteamUnityGameCandidate,
+  UncensorPatchSummary,
   UnityGameProfile,
 } from '../../shared/types';
 import { useI18n } from '../i18n/translations';
@@ -56,6 +60,17 @@ export const LibraryPage: React.FC<Props> = ({
   const [steamScanning, setSteamScanning] = useState(false);
   const [steamScanResult, setSteamScanResult] = useState<SteamScanResult | null>(null);
   const [customSteamDirs, setCustomSteamDirs] = useState<string[]>([]);
+  const [patchMap, setPatchMap] = useState<Record<string, UncensorPatchSummary[]>>({});
+
+  useEffect(() => {
+    if (!window.unitrans?.listUncensorPatches) return;
+    window.unitrans
+      .listUncensorPatches()
+      .then((res: Record<string, UncensorPatchSummary[]>) => {
+        if (res && typeof res === 'object') setPatchMap(res);
+      })
+      .catch(() => {});
+  }, [games.length]);
 
   const handleAddExe = async (exePath: string, steamMeta?: { appId?: string; name?: string }) => {
     if (!exePath) return;
@@ -221,6 +236,81 @@ export const LibraryPage: React.FC<Props> = ({
       );
     } catch (err: any) {
       onNotify(err?.message || 'Unmosaic sweep failed.', 'error');
+    }
+  };
+
+  const handleInstallUnmosaic = async (game: UnityGameProfile) => {
+    setBusyGameId(game.id);
+    try {
+      const res = await window.unitrans.installUnmosaic(game.id);
+      onGamesChanged(res.games);
+      const hits = Number(res?.sweepResult?.affectedCount || 0);
+      onNotify(
+        hits > 0
+          ? `Installed Unmosaic for "${game.name}" & neutralized ${hits} live mosaic layer(s)!`
+          : `Installed Unmosaic for "${game.name}"! Runs automatically every time you play (original game files untouched).`,
+        'success'
+      );
+    } catch (err: any) {
+      onNotify(err?.message || 'Failed to install Unmosaic.', 'error');
+    } finally {
+      setBusyGameId(null);
+    }
+  };
+
+  const handleRestoreUnmosaic = async (game: UnityGameProfile) => {
+    setBusyGameId(game.id);
+    try {
+      const res = await window.unitrans.restoreUnmosaic(game.id);
+      onGamesChanged(res.games);
+      onNotify(`Restored original mosaic state for "${game.name}".`, 'info');
+    } catch (err: any) {
+      onNotify(err?.message || 'Failed to restore Unmosaic.', 'error');
+    } finally {
+      setBusyGameId(null);
+    }
+  };
+
+  const handleInstallPatch = async (game: UnityGameProfile, mode: 'file' | 'folder') => {
+    const picked =
+      mode === 'file'
+        ? await window.unitrans.pickUncensorPatchFile()
+        : await window.unitrans.pickUncensorPatchFolder();
+    if (!picked) return;
+
+    setBusyGameId(game.id);
+    try {
+      const res = await window.unitrans.installUncensorPatch(game.id, picked);
+      setPatchMap((prev) => ({ ...prev, [game.id]: res.patches || [] }));
+      const s: UncensorPatchSummary = res.summary;
+      onNotify(
+        `Installed patch "${s.patchName}" (${s.totalFiles} files: ${s.overwrittenCount} original files safely backed up, ${s.addedCount} added).`,
+        'success'
+      );
+    } catch (err: any) {
+      onNotify(err?.message || 'Failed to install uncensor patch.', 'error');
+    } finally {
+      setBusyGameId(null);
+    }
+  };
+
+  const handleRestorePatches = async (game: UnityGameProfile) => {
+    setBusyGameId(game.id);
+    try {
+      const res = await window.unitrans.restoreUncensorPatches(game.id);
+      setPatchMap((prev) => {
+        const next = { ...prev };
+        delete next[game.id];
+        return next;
+      });
+      onNotify(
+        `Restored "${game.name}" to 100% original files (${res.restoredFiles} originals restored, ${res.removedFiles} patch files removed).`,
+        'success'
+      );
+    } catch (err: any) {
+      onNotify(err?.message || 'Failed to restore original files.', 'error');
+    } finally {
+      setBusyGameId(null);
     }
   };
 
@@ -410,6 +500,9 @@ export const LibraryPage: React.FC<Props> = ({
               const live = connectedMap[game.id];
               const isSelected = selectedGameId === game.id;
               const isBusy = busyGameId === game.id;
+              const installedPatches = patchMap[game.id] || [];
+              const unmosaicInstalled = Boolean(game.runtimeConfig.unmosaicEnabled && game.hasUniTransPlugin);
+              const totalPatchFiles = installedPatches.reduce((sum, p) => sum + p.totalFiles, 0);
 
               return (
                 <div
@@ -504,35 +597,6 @@ export const LibraryPage: React.FC<Props> = ({
                           />
                           {t('toggleForceFont')} ({game.runtimeConfig.fontOverrideName})
                         </label>
-                        <label
-                          className="inline-flex items-center gap-1.5 cursor-pointer text-rose-200"
-                          title={t('unmosaicTooltip')}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={Boolean(game.runtimeConfig.unmosaicEnabled)}
-                            onChange={(e) =>
-                              handleUpdateRuntimeToggle(game, { unmosaicEnabled: e.target.checked })
-                            }
-                            className="accent-rose-500"
-                          />
-                          {t('toggleUnmosaic')}
-                          {live?.connected && (live.unmosaicCount ?? 0) > 0 && (
-                            <span className="rounded bg-rose-500/25 border border-rose-500/40 px-1.5 py-0.5 font-mono text-[10px] text-rose-200">
-                              {live.unmosaicCount}
-                            </span>
-                          )}
-                        </label>
-                        {live?.connected && (
-                          <button
-                            onClick={() => handleSweepUnmosaic(game)}
-                            title={t('unmosaicTooltip')}
-                            className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 transition"
-                          >
-                            <Eye className="h-3 w-3" />
-                            {t('sweepUnmosaicBtn')}
-                          </button>
-                        )}
                         <label className="inline-flex items-center gap-2">
                           <span>{t('fontScaleLabel')}: {Math.round(game.runtimeConfig.fontScale * 100)}%</span>
                           <input
@@ -547,6 +611,99 @@ export const LibraryPage: React.FC<Props> = ({
                             className="w-20 accent-accent-500"
                           />
                         </label>
+                      </div>
+
+                      {/* Dedicated Install / Restore Unmosaic & External Uncensor Patch Bar */}
+                      <div
+                        className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-rose-500/25 bg-rose-950/15 px-3 py-2 text-xs"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span className="font-semibold text-rose-200 mr-1">{t('uncensorBarTitle')}</span>
+
+                        {unmosaicInstalled ? (
+                          <>
+                            <span
+                              title={t('unmosaicTooltip')}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300"
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              {t('unmosaicInstalledBadge')}
+                              {live?.connected && (live.unmosaicCount ?? 0) > 0 && (
+                                <span className="font-mono text-[10px] text-emerald-200">({live.unmosaicCount})</span>
+                              )}
+                            </span>
+                            {live?.connected && (
+                              <button
+                                disabled={isBusy}
+                                onClick={() => handleSweepUnmosaic(game)}
+                                title={t('unmosaicTooltip')}
+                                className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 transition"
+                              >
+                                <Eye className="h-3 w-3" />
+                                {t('sweepUnmosaicBtn')}
+                              </button>
+                            )}
+                            <button
+                              disabled={isBusy}
+                              onClick={() => handleRestoreUnmosaic(game)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-surface-900/90 px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-amber-400/50 hover:text-amber-200 transition"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              {t('restoreUnmosaicBtn')}
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            disabled={isBusy}
+                            onClick={() => handleInstallUnmosaic(game)}
+                            title={t('unmosaicTooltip')}
+                            className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/30 transition"
+                          >
+                            <Eye className="h-3.5 w-3.5 text-rose-300" />
+                            {t('installUnmosaicBtn')}
+                          </button>
+                        )}
+
+                        <span className="h-4 w-px bg-slate-700/80 mx-0.5" />
+
+                        <button
+                          disabled={isBusy}
+                          onClick={() => handleInstallPatch(game, 'file')}
+                          title={t('patchBackupTooltip')}
+                          className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-500/15 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25 transition"
+                        >
+                          <PackagePlus className="h-3.5 w-3.5 text-violet-300" />
+                          {t('installPatchFileBtn')}
+                        </button>
+                        <button
+                          disabled={isBusy}
+                          onClick={() => handleInstallPatch(game, 'folder')}
+                          title={`${t('installPatchFolderBtn')} — ${t('patchBackupTooltip')}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/10 px-2 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/20 transition"
+                        >
+                          <FolderPlus className="h-3.5 w-3.5 text-violet-300" />
+                          {t('installPatchFolderBtn')}
+                        </button>
+
+                        {installedPatches.length > 0 && (
+                          <>
+                            <span
+                              title={installedPatches.map((p) => `${p.patchName} (${p.totalFiles} files)`).join('\n')}
+                              className="inline-flex items-center gap-1 rounded-md border border-violet-400/40 bg-violet-500/20 px-2 py-0.5 text-[11px] font-semibold text-violet-200"
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              {t('patchInstalledBadge')}: {installedPatches.length} ({totalPatchFiles})
+                            </span>
+                            <button
+                              disabled={isBusy}
+                              onClick={() => handleRestorePatches(game)}
+                              className="inline-flex items-center gap-1 rounded-md border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 transition"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5 text-amber-300" />
+                              {t('restorePatchBtn')}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
 

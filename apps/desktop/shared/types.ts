@@ -226,6 +226,15 @@ export interface PlayerPrefEntry {
   value: string;
 }
 
+export interface UncensorPatchSummary {
+  id: string;
+  patchName: string;
+  installedAt: string;
+  totalFiles: number;
+  overwrittenCount: number;
+  addedCount: number;
+}
+
 export interface RuntimeStatusInfo {
   monoX64Ready: boolean;
   monoX86Ready: boolean;
