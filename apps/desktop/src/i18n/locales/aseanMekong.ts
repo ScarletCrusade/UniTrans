@@ -223,6 +223,9 @@ export const my: Dict = {
   es3ShowKeyBtn: 'ပြရန်',
   es3HideKeyBtn: 'ဖျောက်ရန်',
   es3CopyKeyBtn: 'ကူးယူရန်',
+  saveBinaryTitle: 'C# Binary / အထူးကုဒ်ဝှက် Save ဖိုင် (စာသားကိန်းရှင်အမည်မပါ)',
+  saveBinaryDesc: 'ဤဂိမ်းသည် MemoryPack / Odin / BinaryFormatter ကဲ့သို့ Binary ပုံစံဖြင့် သိမ်းဆည်းထားသောကြောင့် အော့ဖ်လိုင်းတွင် hex ကုဒ်သာမြင်ရပြီး တိုက်ရိုက်မပြင်နိုင်ပါ။ ဂိမ်းကို Hook ဖြင့်ဖွင့်ပြီး "Stat & Memory ပြင်ဆင်ရန်" တဘ်တွင် ပြင်ဆင်ကာ ဂိမ်းအတွင်း ပြန်သိမ်းပါ!',
+  saveBinaryOpenStatsBtn: 'Stat & Memory ပြင်ဆင်ရန် တဘ်ဖွင့်ရန်',
 
   scanSteamBtn: 'Steam Library စကန်ဖတ်ရန်',
   scanHookedBtn: 'Hook လုပ်ဖူးသော ဂိမ်းများရှာရန်',
@@ -475,6 +478,9 @@ export const km: Dict = {
   es3ShowKeyBtn: 'បង្ហាញ',
   es3HideKeyBtn: 'លាក់',
   es3CopyKeyBtn: 'ចម្លង',
+  saveBinaryTitle: 'ឯកសារ Save ប៊ីណារី C# / អ៊ិនគ្រីបពិសេស (គ្មានឈ្មោះអថេរជាអក្សរ)',
+  saveBinaryDesc: 'ហ្គេមនេះរក្សាទុក Save ជាទម្រង់ប៊ីណារី (ដូចជា MemoryPack / Odin / BinaryFormatter) ដូច្នេះពេលបើកអហ្វឡាញឃើញតែលេខ hex និងមិនអាចកែផ្ទាល់បានទេ។ សូមបើកហ្គេម (Hook) ហើយកែតម្លៃផ្ទាល់ក្នុងផ្ទាំង "កែប្រែ Stat & Memory" រួច Save ក្នុងហ្គេមវិញ!',
+  saveBinaryOpenStatsBtn: 'បើកផ្ទាំង កែប្រែ Stat & Memory',
 
   scanSteamBtn: 'ស្កេន Steam Library',
   scanHookedBtn: 'ស្តារហ្គេមដែលធ្លាប់ Hook',
@@ -727,6 +733,9 @@ export const lo: Dict = {
   es3ShowKeyBtn: 'ສະແດງ',
   es3HideKeyBtn: 'ເຊື່ອງ',
   es3CopyKeyBtn: 'ສຳເນົາ',
+  saveBinaryTitle: 'ໄຟລ໌ Save ແບບ Binary C# / ເຂົ້າລະຫັດສະເພາະ (ບໍ່ມີຊື່ຕົວແປແບບຂໍ້ຄວາມ)',
+  saveBinaryDesc: 'ເກມນີ້ບັນທຶກ Save ເປັນໄຟລ໌ Binary (ເຊັ່ນ MemoryPack / Odin / BinaryFormatter) ຈຶ່ງສະແດງເປັນເລກ hex ແບບອອບໄລນ໌ ແລະ ແກ້ໂດຍກົງບໍ່ໄດ້. ວິທີແກ້ທີ່ຖືກຕ້ອງ: ເປີດເກມ (Hook), ແກ້ຄ່າສົດໃນແຖບ "ແກ້ໄຂ Stat & Memory" ແລ້ວກົດ Save ໃນເກມ!',
+  saveBinaryOpenStatsBtn: 'ເປີດແຖບ ແກ້ໄຂ Stat & Memory',
 
   scanSteamBtn: 'ສະແກນ Steam Library',
   scanHookedBtn: 'ກູ້ຄືນເກມທີ່ເຄີຍ Hook',

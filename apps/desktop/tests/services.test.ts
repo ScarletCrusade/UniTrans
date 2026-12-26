@@ -29,6 +29,7 @@ import {
 import {
   computeUnityPlayerPrefsHash,
   decryptEs3Buffer,
+  detectBinarySerializer,
   encryptEs3Buffer,
   extractEs3CandidatesFromBuffer,
   SaveInspectorService,
@@ -376,6 +377,63 @@ describe('Save Inspector & Unity PlayerPrefs Utilities', () => {
     expect(inspector.restoreBackup('game1', backup.id)).toBe(true);
     const read3 = inspector.readSaveFile(saveFile);
     expect(JSON.parse(read3.content).money.value).toBe(500);
+  });
+
+  it('auto-decodes & round-trips Base64-JSON, Zlib-JSON, and Single-Byte XOR-JSON saves, identifies MemoryPack/BinaryFormatter, and skips Addressables cache', () => {
+    const dataDir = makeTempDir('unitrans-advsave-store-');
+    const saveDir = makeTempDir('unitrans-advsave-files-');
+    const gameDir = makeTempDir('unitrans-advsave-game-');
+    fs.mkdirSync(path.join(gameDir, 'BepInEx', 'interop'), { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'BepInEx', 'interop', 'MemoryPack.Core.dll'), 'stub');
+    fs.mkdirSync(path.join(saveDir, 'com.unity.addressables'), { recursive: true });
+    fs.writeFileSync(path.join(saveDir, 'com.unity.addressables', '-999.bin'), Buffer.from([1, 2, 3, 4]));
+
+    const store = new ProfileStore(dataDir);
+    const inspector = new SaveInspectorService(store);
+
+    // 1. Base64-JSON save
+    const b64Path = path.join(saveDir, 'slot_b64.sav');
+    fs.writeFileSync(b64Path, Buffer.from(JSON.stringify({ gold: 250 }), 'utf-8').toString('base64'), 'utf-8');
+    const rB64 = inspector.readSaveFile(b64Path);
+    expect(rB64.format).toBe('base64-json');
+    expect(JSON.parse(rB64.content).gold).toBe(250);
+    inspector.writeSaveFileWithBackup('g1', b64Path, JSON.stringify({ gold: 9999 }), 'base64-json', { base64Gzip: rB64.base64Gzip });
+    expect(JSON.parse(inspector.readSaveFile(b64Path).content).gold).toBe(9999);
+
+    // 2. Zlib-JSON save
+    const zlibPath = path.join(saveDir, 'slot_zlib.sav');
+    fs.writeFileSync(zlibPath, zlib.deflateSync(Buffer.from(JSON.stringify({ hp: 100 }), 'utf-8')));
+    const rZlib = inspector.readSaveFile(zlibPath);
+    expect(rZlib.format).toBe('zlib-json');
+    expect(rZlib.zlibKind).toBe('zlib');
+    expect(JSON.parse(rZlib.content).hp).toBe(100);
+    inspector.writeSaveFileWithBackup('g1', zlibPath, JSON.stringify({ hp: 500 }), 'zlib-json', { zlibKind: rZlib.zlibKind });
+    expect(JSON.parse(inspector.readSaveFile(zlibPath).content).hp).toBe(500);
+
+    // 3. Single-byte XOR-JSON save (key 0x5A)
+    const xorPath = path.join(saveDir, 'slot_xor.sav');
+    const plain = Buffer.from(JSON.stringify({ affection: 42 }), 'utf-8');
+    const xored = Buffer.from(plain.map((b) => b ^ 0x5a));
+    fs.writeFileSync(xorPath, xored);
+    const rXor = inspector.readSaveFile(xorPath);
+    expect(rXor.format).toBe('xor-json');
+    expect(rXor.xorKey).toBe(0x5a);
+    expect(JSON.parse(rXor.content).affection).toBe(42);
+    inspector.writeSaveFileWithBackup('g1', xorPath, JSON.stringify({ affection: 100 }), 'xor-json', { xorKey: rXor.xorKey });
+    expect(JSON.parse(inspector.readSaveFile(xorPath).content).affection).toBe(100);
+
+    // 4. Schemaless MemoryPack binary save & .NET BinaryFormatter detection + Addressables exclusion
+    const mpPath = path.join(saveDir, 'save10');
+    fs.writeFileSync(mpPath, Buffer.from('f7a700007b1c131f02630000003d1ad0', 'hex'));
+    const rMp = inspector.readSaveFile(mpPath, [], { gameDir });
+    expect(rMp.format).toBe('binary');
+    expect(rMp.binarySerializer).toBe('MemoryPack Binary (C# Schemaless)');
+
+    expect(detectBinarySerializer(Buffer.from('0001000000ffffffff0100000000000000', 'hex'))).toBe('.NET BinaryFormatter');
+
+    const listed = inspector.listSaveFiles(gameDir, saveDir);
+    expect(listed.some((f) => f.relativePath.includes('addressables'))).toBe(false);
+    expect(listed.some((f) => f.relativePath.endsWith('save10'))).toBe(true);
   });
 
   it('reads, edits, and re-encodes 2-line Header + Base64-GZip JSON Unity save files (e.g. V-Lover)', () => {

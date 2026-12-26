@@ -247,6 +247,9 @@ const vi = {
   es3ShowKeyBtn: 'Hiện',
   es3HideKeyBtn: 'Ẩn',
   es3CopyKeyBtn: 'Copy',
+  saveBinaryTitle: 'File Save dạng Nhị phân / Mã hóa C# (Không lưu tên biến dạng chữ)',
+  saveBinaryDesc: 'Game này nén dữ liệu Save thành file nhị phân (như MemoryPack / Odin / BinaryFormatter / mã hóa riêng), nên mở offline chỉ hiện mã hex và không thể gõ sửa trực tiếp. Để chỉnh chuẩn 100%: hãy mở game từ Thư viện (Hook), sửa chỉ số sống trong tab "Quét & Sửa Chỉ Số" rồi bấm Save trong game — game sẽ tự mã hóa lại đúng định dạng gốc!',
+  saveBinaryOpenStatsBtn: 'Mở Quét & Sửa Chỉ Số (Chỉnh Save sống)',
 
   // Steam Library Scanner
   scanSteamBtn: 'Quét game từ Steam Library',
@@ -504,6 +507,9 @@ const en: Dict = {
   es3ShowKeyBtn: 'Show',
   es3HideKeyBtn: 'Hide',
   es3CopyKeyBtn: 'Copy',
+  saveBinaryTitle: 'Schemaless C# Binary / Custom Encrypted Save File',
+  saveBinaryDesc: 'This game serializes saves into a schemaless binary format (such as MemoryPack / Odin / BinaryFormatter / custom encryption) with no plain-text field names on disk, so offline hex cannot be edited safely. To edit cleanly: launch the game (Hooked), modify live values in "Stat & Memory Editor", then save in-game so the game re-encodes it natively!',
+  saveBinaryOpenStatsBtn: 'Open Stat & Memory Editor (Live Save)',
 
   // Steam Library Scanner
   scanSteamBtn: 'Scan Steam Library',
@@ -758,6 +764,9 @@ const zh: Dict = {
   es3ShowKeyBtn: '显示',
   es3HideKeyBtn: '隐藏',
   es3CopyKeyBtn: '复制',
+  saveBinaryTitle: 'C# 二进制 / 自定义加密存档（无明文字段名）',
+  saveBinaryDesc: '该游戏使用无字段名二进制格式保存存档（如 MemoryPack / Odin / BinaryFormatter / 自定义加密），离线仅显示十六进制无法直接手改。推荐做法：从游戏库启动游戏（已挂钩），在「属性与内存修改」中直接修改内存中的实时存档数据，然后在游戏内保存即可自动按原格式写入！',
+  saveBinaryOpenStatsBtn: '前往属性与内存修改（实时修改存档）',
 
   // Steam Library Scanner
   scanSteamBtn: '扫描 Steam 游戏库',
@@ -1012,6 +1021,9 @@ const ja: Dict = {
   es3ShowKeyBtn: '表示',
   es3HideKeyBtn: '隠す',
   es3CopyKeyBtn: 'コピー',
+  saveBinaryTitle: 'C# バイナリ / 独自暗号化セーブ（テキスト項目名なし）',
+  saveBinaryDesc: 'このゲームは MemoryPack / Odin / BinaryFormatter 等のバイナリ形式で保存しているため、オフラインの 16 進数表示からは直接編集できません。ライブラリからゲームを起動（フック済）し、「ステータス・変数編集」タブでメモリ上の実データを変更してからゲーム内でセーブしてください！',
+  saveBinaryOpenStatsBtn: 'ステータス・変数編集を開く（リアルタイム編集）',
 
   // Steam Library Scanner
   scanSteamBtn: 'Steam ライブラリをスキャン',

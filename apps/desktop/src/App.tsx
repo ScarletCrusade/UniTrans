@@ -55,7 +55,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [uiLang, setUiLang] = useState<UiLanguage>(detectDefaultUiLang);
   const [appInfo, setAppInfo] = useState<AppMetaInfo>({
-    version: '1.8.2',
+    version: '1.9.0',
     author: 'ScarletCrusade',
     repoUrl: 'https://github.com/ScarletCrusade/UniTrans',
   });
@@ -362,6 +362,7 @@ export default function App() {
               <SaveEditorPage
                 game={selectedGame}
                 liveStatus={liveStatus}
+                onOpenStatScanner={() => setActiveTab('stats')}
                 onNotify={notify}
               />
             )}

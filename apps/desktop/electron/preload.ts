@@ -95,7 +95,13 @@ const api = {
     filePath: string,
     content: string,
     format: string,
-    options?: { es3Password?: string; es3Compressed?: boolean }
+    options?: {
+      es3Password?: string;
+      es3Compressed?: boolean;
+      xorKey?: number;
+      zlibKind?: 'zlib' | 'deflate' | 'brotli';
+      base64Gzip?: boolean;
+    }
   ) => ipcRenderer.invoke('saves:write', gameId, filePath, content, format, options),
   listSaveBackups: (gameId: string) => ipcRenderer.invoke('saves:backups', gameId),
   restoreSaveBackup: (gameId: string, backupId: string) =>

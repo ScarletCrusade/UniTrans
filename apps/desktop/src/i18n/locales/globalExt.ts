@@ -223,6 +223,9 @@ export const ko: Dict = {
   es3ShowKeyBtn: '표시',
   es3HideKeyBtn: '숨기기',
   es3CopyKeyBtn: '복사',
+  saveBinaryTitle: 'C# 바이너리 / 자체 암호화 세이브 (텍스트 변수명 없음)',
+  saveBinaryDesc: '이 게임은 MemoryPack / Odin / BinaryFormatter 같은 스키마 없는 바이너리 형식으로 저장하므로 오프라인에서는 16진수(Hex)로만 보이며 직접 수정할 수 없습니다. 라이브러리에서 게임을 실행(후킹)한 뒤 "스탯 & 메모리 편집" 탭에서 실시간 데이터를 수정하고 게임 내에서 저장하세요!',
+  saveBinaryOpenStatsBtn: '스탯 & 메모리 편집 열기 (실시간 수정)',
 
   scanSteamBtn: 'Steam 라이브러리 스캔',
   scanHookedBtn: '후킹된 게임 복구 스캔',
@@ -475,6 +478,9 @@ export const ru: Dict = {
   es3ShowKeyBtn: 'Показать',
   es3HideKeyBtn: 'Скрыть',
   es3CopyKeyBtn: 'Копировать',
+  saveBinaryTitle: 'Бинарный C# / зашифрованный сейв (без текстовых имён полей)',
+  saveBinaryDesc: 'Эта игра сохраняет данные в бинарном формате (например, MemoryPack / Odin / BinaryFormatter), поэтому офлайн видны только hex-байты. Чтобы безопасно изменить данные: запустите игру из Библиотеки (Хук), измените значения в «Редакторе статов» и сохранитесь внутри игры!',
+  saveBinaryOpenStatsBtn: 'Открыть Редактор статов (Живой сейв)',
 
   scanSteamBtn: 'Сканировать Steam Library',
   scanHookedBtn: 'Найти игры с хуком',
@@ -727,6 +733,9 @@ export const pt: Dict = {
   es3ShowKeyBtn: 'Mostrar',
   es3HideKeyBtn: 'Ocultar',
   es3CopyKeyBtn: 'Copiar',
+  saveBinaryTitle: 'Save Binário C# / Criptografia Própria (Sem Nomes de Campos em Texto)',
+  saveBinaryDesc: 'Este jogo salva dados em formato binário sem esquema textual (como MemoryPack / Odin / BinaryFormatter), exibindo apenas hex offline. Para editar com segurança: abra o jogo pela Biblioteca (Hook), altere os valores ao vivo no "Editor de Status" e salve dentro do jogo!',
+  saveBinaryOpenStatsBtn: 'Abrir Editor de Status (Save ao Vivo)',
 
   scanSteamBtn: 'Escanear Steam Library',
   scanHookedBtn: 'Recuperar Jogos com Hook',

@@ -223,6 +223,9 @@ export const th: Dict = {
   es3ShowKeyBtn: 'แสดง',
   es3HideKeyBtn: 'ซ่อน',
   es3CopyKeyBtn: 'คัดลอก',
+  saveBinaryTitle: 'ไฟล์เซฟแบบไบนารี C# / เข้ารหัสเฉพาะ (ไม่มีชื่อตัวแปรแบบข้อความ)',
+  saveBinaryDesc: 'เกมนี้บันทึกเซฟเป็นไฟล์ไบนารี (เช่น MemoryPack / Odin / BinaryFormatter) จึงแสดงเป็นรหัสเลขฐาน 16 แบบออฟไลน์และแก้ไขตรงๆ ไม่ได้ วิธีแก้ที่ชัวร์ 100%: เปิดเกมผ่านคลังเกม (Hook) แก้ค่าในแท็บ "สแกน & แก้ค่าพลัง" แล้วกดเซฟในเกมได้เลย!',
+  saveBinaryOpenStatsBtn: 'ไปที่ สแกน & แก้ค่าพลัง (แก้เซฟสด)',
 
   scanSteamBtn: 'สแกนเกมจาก Steam Library',
   scanHookedBtn: 'กู้คืนเกมที่เคย Hook',
@@ -475,6 +478,9 @@ export const id: Dict = {
   es3ShowKeyBtn: 'Tampilkan',
   es3HideKeyBtn: 'Sembunyikan',
   es3CopyKeyBtn: 'Salin',
+  saveBinaryTitle: 'File Save Biner C# / Enkripsi Khusus (Tanpa Nama Variabel Teks)',
+  saveBinaryDesc: 'Game ini menyimpan save dalam format biner tanpa skema teks (seperti MemoryPack / Odin / BinaryFormatter), sehingga hanya tampil sebagai hex saat offline. Untuk mengedit dengan aman: jalankan game (Hook), ubah nilai langsung di tab "Editor Stat & Memori", lalu simpan di dalam game!',
+  saveBinaryOpenStatsBtn: 'Buka Editor Stat & Memori (Save Langsung)',
 
   scanSteamBtn: 'Pindai Steam Library',
   scanHookedBtn: 'Pulihkan Game yang Pernah Hook',
@@ -727,6 +733,9 @@ export const ms: Dict = {
   es3ShowKeyBtn: 'Papar',
   es3HideKeyBtn: 'Sembunyi',
   es3CopyKeyBtn: 'Salin',
+  saveBinaryTitle: 'Fail Simpanan Binari C# / Sulitan Khusus (Tiada Nama Medan Teks)',
+  saveBinaryDesc: 'Permainan ini menyimpan data dalam format binari tanpa teks (seperti MemoryPack / Odin / BinaryFormatter), jadi hanya paparan hex ditunjukkan secara luar talian. Cara terbaik: lancarkan permainan (Hook), sunting nilai dalam tab "Editor Stat & Memori", kemudian simpan dalam permainan!',
+  saveBinaryOpenStatsBtn: 'Buka Editor Stat & Memori (Simpanan Langsung)',
 
   scanSteamBtn: 'Imbas Steam Library',
   scanHookedBtn: 'Pulihkan Permainan Pernah Hook',
@@ -979,6 +988,9 @@ export const tl: Dict = {
   es3ShowKeyBtn: 'Ipakita',
   es3HideKeyBtn: 'Itago',
   es3CopyKeyBtn: 'Kopyahin',
+  saveBinaryTitle: 'C# Binary / Custom Encrypted na Save File (Walang Text Field Names)',
+  saveBinaryDesc: 'Gumagamit ang larong ito ng binary serializer (gaya ng MemoryPack / Odin / BinaryFormatter) kaya hex lang ang lumalabas kapag offline. Para ligtas na mag-edit: buksan ang laro (Hooked), baguhin ang live values sa "Editor ng Stat & Memory", pagkatapos ay mag-save sa loob ng laro!',
+  saveBinaryOpenStatsBtn: 'Buksan ang Editor ng Stat & Memory',
 
   scanSteamBtn: 'I-scan ang Steam Library',
   scanHookedBtn: 'Hanapin ang mga Na-hook na Laro',

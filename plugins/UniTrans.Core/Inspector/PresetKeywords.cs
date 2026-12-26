@@ -55,7 +55,8 @@ namespace UniTrans.Core.Inspector
 
         private static readonly string[] SaveDataHints =
         {
-            "savedata", "save_data", "playerdata", "player_data", "userdata", "user_data",
+            "savedata", "save_data", "playerdata", "player_data", "playdata", "play_data",
+            "pubdata", "userdata", "user_data",
             "gamedata", "game_data", "archive", "save", "gamemanager", "gamecontrol", "gamestate",
             "status", "param", "flag", "chara", "heroine", "actor", "inventory", "bag",
             "progress", "profile", "record", "systemdata", "wallet", "currency", "variable",
@@ -107,8 +108,9 @@ namespace UniTrans.Core.Inspector
             var lower = name.ToLowerInvariant();
 
             // Never treat live player/save runtime data containers as static config tables!
-            if (lower.Contains("playerdata") || lower.Contains("savedata") || lower.Contains("userdata") ||
-                lower.Contains("gamestate") || lower.Contains("runtimedata") || lower.Contains("savemgr"))
+            if (lower.Contains("playerdata") || lower.Contains("playdata") || lower.Contains("savedata") ||
+                lower.Contains("userdata") || lower.Contains("gamestate") || lower.Contains("runtimedata") ||
+                lower.Contains("savemgr"))
             {
                 return false;
             }
@@ -153,6 +155,7 @@ namespace UniTrans.Core.Inspector
             }
 
             if (lower.Contains("save") || lower.Contains("global") || lower.Contains("player") ||
+                lower.Contains("playdata") || lower.Contains("pubdata") ||
                 lower.Contains("userdata") || lower.Contains("gamedata") || lower.Contains("wallet") ||
                 lower.Contains("inventory") || lower.Contains("bag") || lower.Contains("status") ||
                 lower.Contains("statmgr") || lower.Contains("attributemgr") || lower.Contains("goldenfinger") ||

@@ -265,6 +265,154 @@ export function stripUnityPrefHash(rawKey: string): string {
   return match ? match[1] : rawKey;
 }
 
+/**
+ * Tries to decode Base64-encoded JSON (or Base64-encoded GZip JSON) commonly used by Unity saves.
+ */
+export function tryDecodeBase64Json(raw: Buffer): { content: string; base64Gzip: boolean } | null {
+  if (raw.length < 8 || raw.length > 15 * 1024 * 1024) return null;
+  const text = raw.toString('utf-8').replace(/^\uFEFF/, '').replace(/\s+/g, '');
+  if (text.length < 8 || text.length % 4 !== 0) return null;
+  if (!/^[A-Za-z0-9+/]+=*$/.test(text)) return null;
+  try {
+    const decoded = Buffer.from(text, 'base64');
+    if (decoded.length === 0) return null;
+    if (decoded.length >= 2 && decoded[0] === 0x1f && decoded[1] === 0x8b) {
+      const gunzipped = zlib.gunzipSync(decoded).toString('utf-8').replace(/^\uFEFF/, '').trim();
+      if (gunzipped.startsWith('{') || gunzipped.startsWith('[')) {
+        return { content: JSON.stringify(JSON.parse(gunzipped), null, 2), base64Gzip: true };
+      }
+      return null;
+    }
+    const asStr = decoded.toString('utf-8').replace(/^\uFEFF/, '').trim();
+    if (asStr.startsWith('{') || asStr.startsWith('[')) {
+      return { content: JSON.stringify(JSON.parse(asStr), null, 2), base64Gzip: false };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Tries to decompress Zlib (78 01 / 78 9C / 78 DA), Raw Deflate, or Brotli buffers wrapping JSON.
+ */
+export function tryDecodeCompressedJson(
+  raw: Buffer
+): { content: string; zlibKind: 'zlib' | 'deflate' | 'brotli' } | null {
+  if (raw.length < 4 || raw.length > 15 * 1024 * 1024) return null;
+  const attempts: Array<{ kind: 'zlib' | 'deflate' | 'brotli'; fn: () => Buffer }> = [];
+
+  if (raw[0] === 0x78 && (raw[1] === 0x01 || raw[1] === 0x5e || raw[1] === 0x9c || raw[1] === 0xda)) {
+    attempts.push({ kind: 'zlib', fn: () => zlib.inflateSync(raw) });
+  }
+  attempts.push({ kind: 'deflate', fn: () => zlib.inflateRawSync(raw) });
+  attempts.push({ kind: 'brotli', fn: () => zlib.brotliDecompressSync(raw) });
+
+  for (const a of attempts) {
+    try {
+      const out = a.fn();
+      if (!out || out.length === 0 || out.length > 30 * 1024 * 1024) continue;
+      const text = out.toString('utf-8').replace(/^\uFEFF/, '').trim();
+      if (text.startsWith('{') || text.startsWith('[')) {
+        return { content: JSON.stringify(JSON.parse(text), null, 2), zlibKind: a.kind };
+      }
+    } catch {
+      // not this compression format
+    }
+  }
+  return null;
+}
+
+/**
+ * Tries to decode single-byte XOR-obfuscated JSON saves (key 1..255), common in indie Unity games.
+ * Checks only candidate keys that map byte[0] to '{' or '[' so execution is instantaneous (<1ms).
+ */
+export function tryDecodeSingleByteXorJson(raw: Buffer): { content: string; xorKey: number } | null {
+  if (raw.length < 2 || raw.length > 10 * 1024 * 1024) return null;
+  const first = raw[0];
+  const candidateKeys = [first ^ 0x7b, first ^ 0x5b].filter((k, idx, arr) => k > 0 && k < 256 && arr.indexOf(k) === idx);
+  for (const key of candidateKeys) {
+    // Quick check on first 32 bytes before allocating full buffer
+    const headLen = Math.min(raw.length, 32);
+    let okHead = true;
+    for (let i = 0; i < headLen; i++) {
+      const b = raw[i] ^ key;
+      if (b < 0x09 || (b >= 0x0e && b < 0x20) || b === 0x7f) {
+        okHead = false;
+        break;
+      }
+    }
+    if (!okHead) continue;
+    try {
+      const dec = Buffer.allocUnsafe(raw.length);
+      for (let i = 0; i < raw.length; i++) dec[i] = raw[i] ^ key;
+      const text = dec.toString('utf-8').replace(/^\uFEFF/, '').trim();
+      if (text.startsWith('{') || text.startsWith('[')) {
+        return { content: JSON.stringify(JSON.parse(text), null, 2), xorKey: key };
+      }
+    } catch {
+      // not valid JSON
+    }
+  }
+  return null;
+}
+
+/**
+ * Identifies common schemaless C# binary save serializers by inspecting magic bytes and
+ * game assembly directories (Managed / BepInEx/interop).
+ */
+export function detectBinarySerializer(raw: Buffer, gameDir?: string, dataDir?: string): string {
+  // .NET BinaryFormatter (NRBF) starts with SerializedStreamHeader: 00 01 00 00 00 FF FF FF FF
+  if (
+    raw.length >= 17 &&
+    raw[0] === 0x00 &&
+    raw[1] === 0x01 &&
+    raw[2] === 0x00 &&
+    raw[3] === 0x00 &&
+    raw[4] === 0x00 &&
+    raw[5] === 0xff &&
+    raw[6] === 0xff &&
+    raw[7] === 0xff &&
+    raw[8] === 0xff
+  ) {
+    return '.NET BinaryFormatter';
+  }
+
+  const probeDirs: string[] = [];
+  if (dataDir) probeDirs.push(path.join(dataDir, 'Managed'));
+  if (gameDir) {
+    probeDirs.push(path.join(gameDir, 'BepInEx', 'interop'));
+    if (!dataDir && fs.existsSync(gameDir)) {
+      try {
+        const sub = fs.readdirSync(gameDir, { withFileTypes: true }).find((d) => d.isDirectory() && d.name.endsWith('_Data'));
+        if (sub) probeDirs.push(path.join(gameDir, sub.name, 'Managed'));
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const foundLibs = new Set<string>();
+  for (const d of probeDirs) {
+    if (!fs.existsSync(d)) continue;
+    try {
+      for (const name of fs.readdirSync(d)) {
+        const l = name.toLowerCase();
+        if (l === 'memorypack.core.dll' || l === 'memorypack.dll') foundLibs.add('memorypack');
+        else if (l === 'messagepack.dll' || l === 'messagepack.unityshimming.dll') foundLibs.add('messagepack');
+        else if (l === 'sirenix.serialization.dll' || l === 'odinserializer.dll') foundLibs.add('odin');
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (foundLibs.has('memorypack')) return 'MemoryPack Binary (C# Schemaless)';
+  if (foundLibs.has('messagepack')) return 'MessagePack Binary';
+  if (foundLibs.has('odin')) return 'Odin Binary (Sirenix.Serialization)';
+  return 'C# Binary / Custom Encrypted';
+}
+
 export class SaveInspectorService {
   constructor(private readonly store: ProfileStore) {}
 
@@ -364,12 +512,15 @@ export class SaveInspectorService {
         if (depth >= maxDepth) continue;
         if (
           lower.includes('crash') ||
+          lower.includes('addressables') ||
+          lower.includes('shadercache') ||
           entry.name === 'Unity' ||
+          lower === 'il2cpp' ||
+          lower === 'analytics' ||
           lower === 'managed' ||
           lower === 'resources' ||
           lower === 'plugins' ||
           lower === 'aa' ||
-          lower === 'addressables' ||
           lower === 'videos' ||
           lower === 'movies' ||
           lower === 'audio' ||
@@ -466,7 +617,20 @@ export class SaveInspectorService {
         if (filePath.toLowerCase().endsWith('.es3') && stat.size >= 32 && (stat.size - 16) % 16 === 0) {
           return 'es3-encrypted';
         }
+        if (stat.size <= 10 * 1024 * 1024) {
+          const raw = fs.readFileSync(filePath);
+          if (tryDecodeCompressedJson(raw)) return 'zlib-json';
+          if (tryDecodeSingleByteXorJson(raw)) return 'xor-json';
+        }
         return 'binary';
+      }
+
+      // Check if readable text is actually Base64-encoded JSON or printable single-byte XOR-obfuscated JSON
+      const stat = fs.statSync(filePath);
+      if (stat.size >= 4 && stat.size <= 10 * 1024 * 1024) {
+        const raw = fs.readFileSync(filePath);
+        if (stat.size >= 12 && tryDecodeBase64Json(raw)) return 'base64-json';
+        if (tryDecodeSingleByteXorJson(raw)) return 'xor-json';
       }
       return 'text';
     } catch {
@@ -476,10 +640,23 @@ export class SaveInspectorService {
 
   public readSaveFile(
     filePath: string,
-    autoPasswords?: Array<{ password: string; source: string }>
+    autoPasswords?: Array<{ password: string; source: string }>,
+    gameContext?: { gameDir?: string; dataDir?: string }
   ): SaveReadResult {
     const format = this.detectSaveFormat(filePath);
     const raw = fs.readFileSync(filePath);
+    if (format === 'base64-json') {
+      const dec = tryDecodeBase64Json(raw);
+      if (dec) return { format, content: dec.content, base64Gzip: dec.base64Gzip };
+    }
+    if (format === 'zlib-json') {
+      const dec = tryDecodeCompressedJson(raw);
+      if (dec) return { format, content: dec.content, zlibKind: dec.zlibKind };
+    }
+    if (format === 'xor-json') {
+      const dec = tryDecodeSingleByteXorJson(raw);
+      if (dec) return { format, content: dec.content, xorKey: dec.xorKey };
+    }
     if (format === 'header-gzip-json') {
       const fullText = raw.toString('utf-8').replace(/^\uFEFF/, '');
       const nlIdx = fullText.indexOf('\n');
@@ -532,12 +709,14 @@ export class SaveInspectorService {
       }
     }
 
-    // Hex preview for undecrypted ES3 or binary saves
+    // Hex preview for undecrypted ES3 or schemaless binary saves
     return {
       format,
       content: raw.slice(0, 4096).toString('hex').match(/.{1,32}/g)?.join('\n') || '',
       es3Decrypted: false,
       es3CandidatePossible: plausibleEs3,
+      binarySerializer:
+        format === 'binary' ? detectBinarySerializer(raw, gameContext?.gameDir, gameContext?.dataDir) : undefined,
     };
   }
 
@@ -564,7 +743,13 @@ export class SaveInspectorService {
     filePath: string,
     content: string,
     format: SaveFileInfo['format'],
-    options?: { es3Password?: string; es3Compressed?: boolean }
+    options?: {
+      es3Password?: string;
+      es3Compressed?: boolean;
+      xorKey?: number;
+      zlibKind?: 'zlib' | 'deflate' | 'brotli';
+      base64Gzip?: boolean;
+    }
   ): SaveBackupInfo {
     const backup = this.createBackup(gameId, filePath);
 
@@ -573,6 +758,31 @@ export class SaveInspectorService {
         throw new Error('Cần mật khẩu Easy Save 3 (.es3) để mã hóa lại trước khi lưu.');
       }
       const enc = encryptEs3Buffer(content, options.es3Password, Boolean(options.es3Compressed));
+      fs.writeFileSync(filePath, enc);
+    } else if (format === 'base64-json') {
+      JSON.parse(content);
+      const rawBuf = Buffer.from(content, 'utf-8');
+      const payload = options?.base64Gzip ? zlib.gzipSync(rawBuf) : rawBuf;
+      fs.writeFileSync(filePath, payload.toString('base64'), 'utf-8');
+    } else if (format === 'zlib-json') {
+      JSON.parse(content);
+      const rawBuf = Buffer.from(content, 'utf-8');
+      const encoded =
+        options?.zlibKind === 'brotli'
+          ? zlib.brotliCompressSync(rawBuf)
+          : options?.zlibKind === 'deflate'
+          ? zlib.deflateRawSync(rawBuf)
+          : zlib.deflateSync(rawBuf);
+      fs.writeFileSync(filePath, encoded);
+    } else if (format === 'xor-json') {
+      JSON.parse(content);
+      const key = options?.xorKey ?? 0;
+      if (!key || key < 1 || key > 255) {
+        throw new Error('Thiếu khóa XOR để mã hóa lại file save.');
+      }
+      const plain = Buffer.from(content, 'utf-8');
+      const enc = Buffer.allocUnsafe(plain.length);
+      for (let i = 0; i < plain.length; i++) enc[i] = plain[i] ^ key;
       fs.writeFileSync(filePath, enc);
     } else if (format === 'header-gzip-json') {
       const parsed = JSON.parse(content);

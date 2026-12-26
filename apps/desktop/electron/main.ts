@@ -751,16 +751,18 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('saves:read', async (_ev, filePath: string, gameId?: string) => {
+    const game = gameId ? store.getGames().find((g) => g.id === gameId) : undefined;
+    const gameCtx = game ? { gameDir: game.gameDir, dataDir: game.dataDir } : undefined;
     const fmt = saveInspector.detectSaveFormat(filePath);
     if (fmt === 'es3-encrypted' || fmt === 'binary') {
       const candidates = await collectEs3Candidates(gameId);
-      const res = saveInspector.readSaveFile(filePath, candidates);
+      const res = saveInspector.readSaveFile(filePath, candidates, gameCtx);
       if (gameId && res.es3Decrypted && res.es3Password) {
         store.addEs3Key(gameId, res.es3Password, res.es3KeySource || 'Auto');
       }
       return res;
     }
-    return saveInspector.readSaveFile(filePath);
+    return saveInspector.readSaveFile(filePath, undefined, gameCtx);
   });
 
   ipcMain.handle('saves:es3-decrypt', (_ev, gameId: string, filePath: string, password: string) => {
@@ -810,8 +812,20 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'saves:write',
-    (_ev, gameId: string, filePath: string, content: string, format: any, options?: { es3Password?: string; es3Compressed?: boolean }) =>
-      saveInspector.writeSaveFileWithBackup(gameId, filePath, content, format, options)
+    (
+      _ev,
+      gameId: string,
+      filePath: string,
+      content: string,
+      format: any,
+      options?: {
+        es3Password?: string;
+        es3Compressed?: boolean;
+        xorKey?: number;
+        zlibKind?: 'zlib' | 'deflate' | 'brotli';
+        base64Gzip?: boolean;
+      }
+    ) => saveInspector.writeSaveFileWithBackup(gameId, filePath, content, format, options)
   );
 
   ipcMain.handle('saves:backups', (_ev, gameId: string) => saveInspector.listBackups(gameId));

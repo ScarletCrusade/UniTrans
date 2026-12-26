@@ -22,6 +22,8 @@ import {
   Eye,
   EyeOff,
   Copy,
+  Sliders,
+  Binary,
 } from 'lucide-react';
 import {
   ConnectedGameStatus,
@@ -37,6 +39,7 @@ import { useI18n } from '../i18n/translations';
 interface Props {
   game?: UnityGameProfile;
   liveStatus?: ConnectedGameStatus;
+  onOpenStatScanner?: () => void;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -181,7 +184,7 @@ function setByPathSegments(root: any, segs: Array<string | number>, newValue: an
   return clone;
 }
 
-export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) => {
+export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onOpenStatScanner, onNotify }) => {
   const { t } = useI18n();
   const [subTab, setSubTab] = useState<'files' | 'playerprefs' | 'backups'>('files');
   const [saveFiles, setSaveFiles] = useState<SaveFileInfo[]>([]);
@@ -198,6 +201,10 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
   const [es3ShowPassword, setEs3ShowPassword] = useState(false);
   const [es3Busy, setEs3Busy] = useState(false);
   const [es3SavedKeys, setEs3SavedKeys] = useState<Es3KeyRecord[]>([]);
+  const [saveXorKey, setSaveXorKey] = useState<number | undefined>(undefined);
+  const [saveZlibKind, setSaveZlibKind] = useState<'zlib' | 'deflate' | 'brotli' | undefined>(undefined);
+  const [saveBase64Gzip, setSaveBase64Gzip] = useState(false);
+  const [binarySerializer, setBinarySerializer] = useState('');
   const [backups, setBackups] = useState<SaveBackupInfo[]>([]);
   const [prefs, setPrefs] = useState<PlayerPrefEntry[]>([]);
   const [prefDrafts, setPrefDrafts] = useState<Record<string, string>>({});
@@ -231,6 +238,10 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
     setEs3Password('');
     setEs3Compressed(false);
     setEs3KeySource('');
+    setSaveXorKey(undefined);
+    setSaveZlibKind(undefined);
+    setSaveBase64Gzip(false);
+    setBinarySerializer('');
     loadData();
   }, [game?.id]);
 
@@ -255,7 +266,13 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
   }, [game?.id, selectedFile?.path, es3CandidatePossible, es3Decrypted]);
 
   const isJsonLikeFormat = (fmt: SaveFileInfo['format'], decryptedEs3 = es3Decrypted) =>
-    fmt === 'json' || fmt === 'gzip-json' || fmt === 'header-gzip-json' || (fmt === 'es3-encrypted' && decryptedEs3);
+    fmt === 'json' ||
+    fmt === 'gzip-json' ||
+    fmt === 'header-gzip-json' ||
+    fmt === 'base64-json' ||
+    fmt === 'zlib-json' ||
+    fmt === 'xor-json' ||
+    (fmt === 'es3-encrypted' && decryptedEs3);
 
   const parsedJson = useMemo(() => {
     if (!isJsonLikeFormat(fileFormat, es3Decrypted)) return null;
@@ -299,6 +316,10 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
     setEs3Password(res.es3Password || '');
     setEs3Compressed(Boolean(res.es3Compressed));
     setEs3KeySource(res.es3KeySource || '');
+    setSaveXorKey(res.xorKey);
+    setSaveZlibKind(res.zlibKind);
+    setSaveBase64Gzip(Boolean(res.base64Gzip));
+    setBinarySerializer(res.binarySerializer || '');
     setEditorMode(isJsonLikeFormat(res.format, unlocked) || res.format === 'xml' ? 'visual' : 'raw');
   };
 
@@ -414,6 +435,12 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
       const opts =
         fileFormat === 'es3-encrypted'
           ? { es3Password, es3Compressed }
+          : fileFormat === 'xor-json'
+          ? { xorKey: saveXorKey }
+          : fileFormat === 'zlib-json'
+          ? { zlibKind: saveZlibKind }
+          : fileFormat === 'base64-json'
+          ? { base64Gzip: saveBase64Gzip }
           : undefined;
       await window.unitrans.writeSaveFile(game.id, selectedFile.path, fileContent, fileFormat, opts);
       onNotify(
@@ -661,6 +688,37 @@ export const SaveEditorPage: React.FC<Props> = ({ game, liveStatus, onNotify }) 
                         />
                         {t('es3GzipLabel')}
                       </label>
+                    </div>
+                  </div>
+                )}
+
+                {/* Schemaless C# Binary / Custom Encrypted Save Diagnostic Banner */}
+                {fileFormat === 'binary' && !es3Decrypted && (
+                  <div className="rounded-xl border border-violet-500/40 bg-violet-500/10 p-4 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <Binary className="h-5 w-5 shrink-0 text-violet-300 mt-0.5" />
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-violet-200">{t('saveBinaryTitle')}</span>
+                            {binarySerializer && (
+                              <span className="rounded bg-violet-500/25 border border-violet-400/40 px-2 py-0.5 font-mono text-[10px] font-semibold text-violet-200">
+                                {binarySerializer}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] leading-relaxed text-slate-200/90">{t('saveBinaryDesc')}</p>
+                        </div>
+                      </div>
+                      {onOpenStatScanner && (
+                        <button
+                          onClick={onOpenStatScanner}
+                          className="btn-primary text-xs shrink-0"
+                        >
+                          <Sliders className="h-3.5 w-3.5" />
+                          {t('saveBinaryOpenStatsBtn')}
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}

@@ -202,7 +202,17 @@ export interface SaveFileInfo {
   relativePath: string;
   size: number;
   modifiedAt: string;
-  format: 'json' | 'gzip-json' | 'header-gzip-json' | 'es3-encrypted' | 'xml' | 'text' | 'binary';
+  format:
+    | 'json'
+    | 'gzip-json'
+    | 'header-gzip-json'
+    | 'base64-json'
+    | 'zlib-json'
+    | 'xor-json'
+    | 'es3-encrypted'
+    | 'xml'
+    | 'text'
+    | 'binary';
   editable: boolean;
 }
 
@@ -220,6 +230,10 @@ export interface SaveReadResult {
   es3Compressed?: boolean;
   es3KeySource?: string;
   es3CandidatePossible?: boolean;
+  xorKey?: number;
+  zlibKind?: 'zlib' | 'deflate' | 'brotli';
+  base64Gzip?: boolean;
+  binarySerializer?: string;
 }
 
 export interface SaveBackupInfo {
