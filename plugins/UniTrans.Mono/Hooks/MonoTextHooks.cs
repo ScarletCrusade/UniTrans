@@ -286,7 +286,15 @@ namespace UniTrans.Mono.Hooks
                 return incoming;
 
             if (!RichTextProcessor.ShouldTranslate(incoming, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
+            {
+                if (_config.TranslationEnabled &&
+                    _tracked.ContainsKey(id) &&
+                    RichTextProcessor.ContainsIncompatibleWhitespace(incoming, _config.TargetLang))
+                {
+                    return RichTextProcessor.NormalizeWhitespaceOnly(incoming, _config.TargetLang);
+                }
                 return incoming;
+            }
 
             var kind = DetectComponentKind(comp);
             var textProp = comp.GetType().GetProperty("text", BindingFlags.Public | BindingFlags.Instance);
@@ -299,12 +307,13 @@ namespace UniTrans.Mono.Hooks
             // Instant cache hit -> replace synchronously BEFORE Unity lays out the frame!
             if (_cache.TryGet(incoming, out var translated))
             {
-                entry.TranslatedText = translated;
-                entry.LastAppliedText = translated;
-                ApplyFontAndLayout(comp, kind, translated);
+                string display = RichTextProcessor.NormalizeDisplayText(translated, _config.TargetLang);
+                entry.TranslatedText = display;
+                entry.LastAppliedText = display;
+                ApplyFontAndLayout(comp, kind, display);
                 TranslatedAppliedCount++;
                 _onTextCaptured?.Invoke(incoming, translated, kind, GetActiveSceneName());
-                return translated;
+                return display;
             }
 
             // Typewriter debounce protection: hold half-typed dialogue until stabilized
@@ -343,7 +352,7 @@ namespace UniTrans.Mono.Hooks
         public void SweepActiveSceneTexts()
         {
             if (_config.TranslationEnabled)
-                _fontPatcher.EnsureTmpGlobalFallback(_config.FontOverrideName);
+                _fontPatcher.EnsureGlobalFallbacks(_config);
             SweepByType(_uguiTextType, "uGUI");
             SweepByType(_tmpTextType, "TMP");
             SweepByType(typeof(TextMesh), "TextMesh");
@@ -380,10 +389,14 @@ namespace UniTrans.Mono.Hooks
                 if (_tracked.TryGetValue(id, out var existing))
                 {
                     if (existing.LastAppliedText == current) continue;
-                    if (_config.TranslationEnabled && _cache.TryGet(existing.OriginalText, out var cachedNow) && existing.TranslatedText != cachedNow)
+                    if (_config.TranslationEnabled && _cache.TryGet(existing.OriginalText, out var cachedNow))
                     {
-                        ApplyTranslationToEntry(existing, cachedNow);
-                        continue;
+                        var normalizedNow = RichTextProcessor.NormalizeDisplayText(cachedNow, _config.TargetLang);
+                        if (existing.TranslatedText != normalizedNow)
+                        {
+                            ApplyTranslationToEntry(existing, cachedNow);
+                            continue;
+                        }
                     }
                 }
 
@@ -463,8 +476,9 @@ namespace UniTrans.Mono.Hooks
 
         private void ApplyTranslationToEntry(TrackedTextComponent entry, string translated)
         {
-            entry.TranslatedText = translated;
-            SetComponentTextSafe(entry, translated, patchFont: true);
+            string display = RichTextProcessor.NormalizeDisplayText(translated, _config.TargetLang);
+            entry.TranslatedText = display;
+            SetComponentTextSafe(entry, display, patchFont: true);
             TranslatedAppliedCount++;
         }
 

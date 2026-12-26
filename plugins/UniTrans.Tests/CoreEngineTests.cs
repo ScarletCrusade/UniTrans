@@ -804,6 +804,33 @@ namespace UniTrans.Tests
             Assert.NotNull(resolved);
             Assert.Equal("GainMoney", resolved.Name);
         }
+
+        [Fact]
+        public void RichTextProcessor_NormalizesFullWidthSpacesAndPunctuation_WithoutCorruptingTagsOrCjkTargets()
+        {
+            // Vietnamese target: U+3000 becomes double NBSP (\u00A0\u00A0), full-width punctuation becomes ASCII,
+            // while <sprite name="..."> and <color=...> tags remain 100% untouched!
+            string rawUi = "\u3000\u3000<sprite name=\"rightButton\"> Đóng màn hình\u3000<sprite name=\"tab\"> Chuyển trang\u3000\u3000";
+            string normUi = RichTextProcessor.NormalizeDisplayText(rawUi, "vi");
+            Assert.DoesNotContain("\u3000", normUi);
+            Assert.Equal("\u00A0\u00A0\u00A0\u00A0<sprite name=\"rightButton\"> Đóng màn hình\u00A0\u00A0<sprite name=\"tab\"> Chuyển trang\u00A0\u00A0\u00A0\u00A0", normUi);
+
+            string rawIndented = "\u3000Miệng";
+            Assert.Equal("\u00A0\u00A0Miệng", RichTextProcessor.NormalizeDisplayText(rawIndented, "vi"));
+
+            string rawFullWidth = "[Ban đêm] Trêu chọc\uFF08Hãy cải tạo!\uFF09\uFF1A100%\u3000";
+            Assert.Equal("[Ban đêm] Trêu chọc(Hãy cải tạo!):100%\u00A0\u00A0", RichTextProcessor.NormalizeDisplayText(rawFullWidth, "vi"));
+
+            // Whitespace-only pooled tooltip normalization (leaves punctuation intact, strips tofu-causing U+3000)
+            Assert.True(RichTextProcessor.ContainsIncompatibleWhitespace("\u3000\u3000", "vi"));
+            Assert.Equal("\u00A0\u00A0\u00A0\u00A0", RichTextProcessor.NormalizeWhitespaceOnly("\u3000\u3000", "vi"));
+
+            // CJK targets (ja/zh/ko) preserve U+3000 and full-width punctuation natively!
+            Assert.False(RichTextProcessor.ContainsIncompatibleWhitespace("\u3000\u3000", "ja"));
+            Assert.Equal(rawFullWidth, RichTextProcessor.NormalizeDisplayText(rawFullWidth, "ja"));
+            Assert.Equal(rawFullWidth, RichTextProcessor.NormalizeDisplayText(rawFullWidth, "zh"));
+            Assert.Equal(rawFullWidth, RichTextProcessor.NormalizeDisplayText(rawFullWidth, "ko"));
+        }
     }
 }
 

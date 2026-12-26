@@ -241,7 +241,17 @@ namespace UniTrans.IL2CPP.Hooks
                 return incoming;
 
             if (!RichTextProcessor.ShouldTranslate(incoming, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
+            {
+                // If a reused UI component (e.g. tooltip reset to "\u3000\u3000") carries CJK full-width spaces,
+                // normalize whitespace so forced non-CJK fonts never display □□!
+                if (_config.TranslationEnabled &&
+                    _tracked.ContainsKey(id) &&
+                    RichTextProcessor.ContainsIncompatibleWhitespace(incoming, _config.TargetLang))
+                {
+                    return RichTextProcessor.NormalizeWhitespaceOnly(incoming, _config.TargetLang);
+                }
                 return incoming;
+            }
 
             var kind = DetectKind(comp);
             var textProp = comp.GetType().GetProperty("text", BindingFlags.Public | BindingFlags.Instance);
@@ -252,13 +262,14 @@ namespace UniTrans.IL2CPP.Hooks
 
             if (_cache.TryGet(incoming, out var translated))
             {
-                entry.TranslatedText = translated;
-                entry.LastAppliedText = translated;
-                ApplyFont(comp, kind, translated);
-                ExpandVisibleCharLimitIfClipped(comp, kind, translated);
+                string display = RichTextProcessor.NormalizeDisplayText(translated, _config.TargetLang);
+                entry.TranslatedText = display;
+                entry.LastAppliedText = display;
+                ApplyFont(comp, kind, display);
+                ExpandVisibleCharLimitIfClipped(comp, kind, display);
                 TranslatedAppliedCount++;
                 _onTextCaptured?.Invoke(incoming, translated, kind, GetActiveSceneName());
-                return translated;
+                return display;
             }
 
             long nowMs = Environment.TickCount64;
@@ -289,6 +300,8 @@ namespace UniTrans.IL2CPP.Hooks
 
         public void SweepActiveSceneTexts()
         {
+            if (_config.TranslationEnabled)
+                _fontPatcher.EnsureGlobalFallbacks(_config);
             SweepIl2CppType(_uguiTextType, "uGUI");
             SweepIl2CppType(_tmpTextType, "TMP");
             SweepIl2CppType(_textMeshType, "TextMesh");
@@ -378,8 +391,9 @@ namespace UniTrans.IL2CPP.Hooks
 
         private void ApplyTranslationToEntry(TrackedIl2CppText entry, string translated)
         {
-            entry.TranslatedText = translated;
-            SetTextSafe(entry, translated, patchFont: true);
+            string display = RichTextProcessor.NormalizeDisplayText(translated, _config.TargetLang);
+            entry.TranslatedText = display;
+            SetTextSafe(entry, display, patchFont: true);
             TranslatedAppliedCount++;
         }
 

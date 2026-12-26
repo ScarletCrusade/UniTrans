@@ -408,6 +408,132 @@ namespace UniTrans.Core.Translation
             return Unmask(mask, candidateTranslated);
         }
 
+        public static bool IsCjkLanguage(string lang)
+        {
+            var l = (lang ?? string.Empty).Trim().ToLowerInvariant();
+            return l == "ja" || l == "zh" || l == "zh-cn" || l == "zh-tw" || l == "ko";
+        }
+
+        /// <summary>
+        /// Returns true if the text contains CJK ideographic space (U+3000) or exotic Unicode
+        /// spaces (U+2000..U+200A, U+202F, U+205F) that non-CJK fonts like Segoe UI render as □.
+        /// </summary>
+        public static bool ContainsIncompatibleWhitespace(string text, string targetLang)
+        {
+            if (string.IsNullOrEmpty(text) || IsCjkLanguage(targetLang)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c == '\u3000' || (c >= '\u2000' && c <= '\u200A') || c == '\u202F' || c == '\u205F')
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Replaces CJK full-width space (U+3000) and exotic Unicode spaces outside Unity &lt;...&gt;
+        /// rich-text tags with standard non-breaking spaces (U+00A0) so non-CJK fonts never draw □
+        /// while preserving exact indentation and right-aligned padding.
+        /// </summary>
+        public static string NormalizeWhitespaceOnly(string text, string targetLang)
+        {
+            return NormalizeDisplayInternal(text, targetLang, normalizePunctuation: false);
+        }
+
+        /// <summary>
+        /// Normalizes CJK full-width spaces (U+3000), exotic Unicode spaces, and full-width ASCII
+        /// punctuation (（）：；！？，．［］～) outside Unity &lt;...&gt; tags for non-CJK target
+        /// languages so Latin/Vietnamese/SEA/Cyrillic fonts never render missing-glyph □ boxes.
+        /// </summary>
+        public static string NormalizeDisplayText(string text, string targetLang)
+        {
+            return NormalizeDisplayInternal(text, targetLang, normalizePunctuation: true);
+        }
+
+        private static string NormalizeDisplayInternal(string text, string targetLang, bool normalizePunctuation)
+        {
+            if (string.IsNullOrEmpty(text) || IsCjkLanguage(targetLang)) return text;
+
+            bool needsFix = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c == '\u3000' || (c >= '\u2000' && c <= '\u200A') || c == '\u202F' || c == '\u205F')
+                {
+                    needsFix = true;
+                    break;
+                }
+                if (normalizePunctuation &&
+                    (c == '\uFF08' || c == '\uFF09' || c == '\uFF1A' || c == '\uFF1B' ||
+                     c == '\uFF01' || c == '\uFF1F' || c == '\uFF0C' || c == '\uFF0E' ||
+                     c == '\uFF3B' || c == '\uFF3D' || c == '\uFF5E'))
+                {
+                    needsFix = true;
+                    break;
+                }
+            }
+            if (!needsFix) return text;
+
+            var sb = new System.Text.StringBuilder(text.Length + 8);
+            bool inTag = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c == '<')
+                {
+                    int closeIdx = text.IndexOf('>', i + 1);
+                    int nextOpen = text.IndexOf('<', i + 1);
+                    if (closeIdx > i && (nextOpen < 0 || nextOpen > closeIdx))
+                        inTag = true;
+                    sb.Append(c);
+                    continue;
+                }
+                if (inTag)
+                {
+                    sb.Append(c);
+                    if (c == '>') inTag = false;
+                    continue;
+                }
+
+                switch (c)
+                {
+                    case '\u3000':
+                    case '\u2003':
+                        sb.Append("\u00A0\u00A0");
+                        break;
+                    case '\u2000':
+                    case '\u2001':
+                    case '\u2002':
+                    case '\u2004':
+                    case '\u2005':
+                    case '\u2006':
+                    case '\u2007':
+                    case '\u2008':
+                    case '\u2009':
+                    case '\u200A':
+                    case '\u202F':
+                    case '\u205F':
+                        sb.Append('\u00A0');
+                        break;
+                    case '\uFF08': sb.Append(normalizePunctuation ? '(' : c); break;
+                    case '\uFF09': sb.Append(normalizePunctuation ? ')' : c); break;
+                    case '\uFF1A': sb.Append(normalizePunctuation ? ':' : c); break;
+                    case '\uFF1B': sb.Append(normalizePunctuation ? ';' : c); break;
+                    case '\uFF01': sb.Append(normalizePunctuation ? '!' : c); break;
+                    case '\uFF1F': sb.Append(normalizePunctuation ? '?' : c); break;
+                    case '\uFF0C': sb.Append(normalizePunctuation ? ',' : c); break;
+                    case '\uFF0E': sb.Append(normalizePunctuation ? '.' : c); break;
+                    case '\uFF3B': sb.Append(normalizePunctuation ? '[' : c); break;
+                    case '\uFF3D': sb.Append(normalizePunctuation ? ']' : c); break;
+                    case '\uFF5E': sb.Append(normalizePunctuation ? '~' : c); break;
+                    default:
+                        sb.Append(c);
+                        break;
+                }
+            }
+            return sb.ToString();
+        }
+
         private static string ExtractTagName(string tag)
         {
             if (string.IsNullOrEmpty(tag)) return string.Empty;

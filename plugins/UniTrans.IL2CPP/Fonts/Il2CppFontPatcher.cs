@@ -16,10 +16,15 @@ namespace UniTrans.IL2CPP.Fonts
         private readonly Action<string> _log;
         private readonly Dictionary<string, object> _dynamicOsFonts = new Dictionary<string, object>();
         private readonly Dictionary<string, object> _dynamicTmpFonts = new Dictionary<string, object>();
+        private readonly HashSet<int> _dynamicTmpFontIds = new HashSet<int>();
         private readonly HashSet<string> _osFontAttempted = new HashSet<string>();
         private readonly HashSet<string> _tmpAttempted = new HashSet<string>();
         private readonly HashSet<string> _tmpGlobalPatchedBuckets = new HashSet<string>();
+        private readonly HashSet<string> _chainedDynBuckets = new HashSet<string>();
         private readonly HashSet<string> _patchedTmpKeys = new HashSet<string>();
+        private readonly HashSet<string> _linkedOrigToDyn = new HashSet<string>();
+        private readonly Dictionary<int, int> _origCountPerDyn = new Dictionary<int, int>();
+        private readonly Dictionary<int, WeakReference> _originalTmpFonts = new Dictionary<int, WeakReference>();
 
         public Il2CppFontPatcher(Action<string> log)
         {
@@ -50,19 +55,23 @@ namespace UniTrans.IL2CPP.Fonts
             switch (bucket)
             {
                 case "sea_brahmic":
-                    return new[] { "Leelawadee UI", "Tahoma", "Segoe UI" };
+                    return new[] { "Leelawadee UI", "Tahoma", "Segoe UI", "Yu Gothic", "Segoe UI Symbol" };
                 case "myanmar":
-                    return new[] { "Myanmar Text", "Segoe UI" };
+                    return new[] { "Myanmar Text", "Segoe UI", "Yu Gothic", "Segoe UI Symbol" };
                 case "korean":
-                    return new[] { "Malgun Gothic", "Segoe UI" };
+                    return new[] { "Malgun Gothic", "Segoe UI", "Yu Gothic", "Segoe UI Symbol" };
                 case "chinese":
-                    return new[] { "Microsoft YaHei", "SimHei", "Segoe UI" };
+                    return new[] { "Microsoft YaHei", "SimHei", "Segoe UI", "Yu Gothic", "Segoe UI Symbol" };
                 case "japanese":
-                    return new[] { "Yu Gothic", "Meiryo", "MS Gothic", "Segoe UI" };
+                    return new[] { "Yu Gothic", "Meiryo", "MS Gothic", "Segoe UI", "Segoe UI Symbol" };
+                case "cjk_fallback":
+                    return new[] { "Yu Gothic", "Meiryo", "Microsoft YaHei", "Malgun Gothic", "MS Gothic" };
+                case "symbols":
+                    return new[] { "Segoe UI Symbol", "Cambria Math", "Segoe UI" };
                 default:
                 {
                     var name = string.IsNullOrWhiteSpace(preferredName) ? "Segoe UI" : preferredName;
-                    return new[] { name, "Segoe UI", "Tahoma", "Arial" };
+                    return new[] { name, "Segoe UI", "Tahoma", "Arial", "Yu Gothic", "Microsoft YaHei", "Segoe UI Symbol" };
                 }
             }
         }
@@ -81,7 +90,34 @@ namespace UniTrans.IL2CPP.Fonts
 
             string lastErr = null;
 
-            // 1. Standard Unity Font.CreateDynamicFontFromOSFont(string, int)
+            // 1. Preferred: composite multi-family OS Font (automatically chains CJK & Symbol fallbacks for uGUI Text!)
+            try
+            {
+                var il2StrArrType = typeof(Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStringArray);
+                var arrMethod = fontType.GetMethod("CreateDynamicFontFromOSFont",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    new[] { il2StrArrType, typeof(int) },
+                    null);
+                if (arrMethod != null)
+                {
+                    var namesArr = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStringArray(families);
+                    var created = arrMethod.Invoke(null, new object[] { namesArr, 28 });
+                    if (Il2CppUnityHelper.IsUnityObjectAlive(created))
+                    {
+                        _dynamicOsFonts[bucket] = created;
+                        Il2CppUnityHelper.MarkDontDestroyOnLoad(created);
+                        _log?.Invoke($"[IL2CPP Font] Created composite OS Font ({bucket}: {families[0]} + CJK/Symbol fallback).");
+                        return created;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                lastErr = (ex.InnerException ?? ex).Message;
+            }
+
+            // 2. Fallback: single-family Unity Font.CreateDynamicFontFromOSFont(string, int)
             try
             {
                 var method = fontType.GetMethod("CreateDynamicFontFromOSFont",
@@ -116,37 +152,20 @@ namespace UniTrans.IL2CPP.Fonts
                 lastErr = (ex.InnerException ?? ex).Message;
             }
 
-            // 2. Fallback: Unity Font.CreateDynamicFontFromOSFont(Il2CppStringArray, int)
-            try
-            {
-                var il2StrArrType = typeof(Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStringArray);
-                var arrMethod = fontType.GetMethod("CreateDynamicFontFromOSFont",
-                    BindingFlags.Public | BindingFlags.Static,
-                    null,
-                    new[] { il2StrArrType, typeof(int) },
-                    null);
-                if (arrMethod != null)
-                {
-                    var namesArr = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStringArray(families);
-                    var created = arrMethod.Invoke(null, new object[] { namesArr, 28 });
-                    if (Il2CppUnityHelper.IsUnityObjectAlive(created))
-                    {
-                        _dynamicOsFonts[bucket] = created;
-                        Il2CppUnityHelper.MarkDontDestroyOnLoad(created);
-                        _log?.Invoke($"[IL2CPP Font] Created dynamic OS Font via array ({bucket}: {families[0]}).");
-                        return created;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                lastErr = (ex.InnerException ?? ex).Message;
-            }
-
             if (!string.IsNullOrEmpty(lastErr))
                 _log?.Invoke($"[IL2CPP Font] Dynamic OS Font ({bucket}) unavailable on this Unity build: {lastErr}");
 
             return null;
+        }
+
+        public void EnsureGlobalFallbacks(Il2CppRuntimeConfig cfg)
+        {
+            if (cfg == null || !cfg.TranslationEnabled) return;
+            var bucket = ResolveScriptBucket(cfg.TargetLang, string.Empty);
+            EnsureTmpGlobalFallback(cfg.FontOverrideName, bucket);
+            var primary = GetOrCreateTmpFontAsset(cfg.FontOverrideName, bucket);
+            if (primary != null)
+                EnsureUniversalFallbackChain(primary, cfg.FontOverrideName, bucket);
         }
 
         public void PatchUguiText(object comp, string translatedText, Il2CppRuntimeConfig cfg)
@@ -203,20 +222,70 @@ namespace UniTrans.IL2CPP.Fonts
                 var t = comp.GetType();
                 var fontProp = t.GetProperty("font", BindingFlags.Public | BindingFlags.Instance);
                 var curFont = fontProp?.GetValue(comp, null);
+                int compId = Il2CppUnityHelper.GetInstanceId(comp);
+                bool fontChanged = false;
 
                 if (dynTmp != null)
                 {
+                    EnsureUniversalFallbackChain(dynTmp, cfg.FontOverrideName, bucket);
+
+                    // Remember the component's original game font before overriding
+                    if (curFont != null && !IsOurDynamicTmpFont(curFont) && compId != 0 && !_originalTmpFonts.ContainsKey(compId))
+                        _originalTmpFonts[compId] = new WeakReference(curFont);
+
                     if (cfg.ForceFontOverride && fontProp != null && fontProp.CanWrite)
                     {
-                        fontProp.SetValue(comp, dynTmp, null);
-                    }
-                    else if (curFont != null)
-                    {
-                        int fid = Il2CppUnityHelper.GetInstanceId(curFont);
-                        if (fid != 0 && _patchedTmpKeys.Add(fid + ":" + bucket))
+                        // Preserve original game font as #1 fallback on dynTmp (cycle-safe!) so CJK spaces,
+                        // symbols, and custom game glyphs NEVER turn into □ when ForceFontOverride is ON!
+                        object origFont = (!IsOurDynamicTmpFont(curFont) ? curFont : null)
+                                          ?? GetSavedOriginalFont(compId);
+                        if (origFont != null && Il2CppUnityHelper.IsUnityObjectAlive(origFont))
                         {
-                            TryAddToIl2CppListProperty(curFont, "fallbackFontAssetTable", dynTmp);
+                            LinkOriginalFontAsFallback(dynTmp, origFont, bucket);
                         }
+
+                        if (!AreSameUnityObject(curFont, dynTmp))
+                        {
+                            fontProp.SetValue(comp, dynTmp, null);
+                            fontChanged = true;
+                        }
+                    }
+                    else
+                    {
+                        // If user turned ForceFontOverride OFF live, restore the original game font first
+                        object activeFont = curFont;
+                        if (IsOurDynamicTmpFont(curFont))
+                        {
+                            var savedOrig = GetSavedOriginalFont(compId);
+                            if (savedOrig != null && Il2CppUnityHelper.IsUnityObjectAlive(savedOrig) && fontProp != null && fontProp.CanWrite)
+                            {
+                                fontProp.SetValue(comp, savedOrig, null);
+                                activeFont = savedOrig;
+                                fontChanged = true;
+                            }
+                        }
+
+                        if (activeFont != null && !IsOurDynamicTmpFont(activeFont))
+                        {
+                            int fid = Il2CppUnityHelper.GetInstanceId(activeFont);
+                            if (fid != 0 && _patchedTmpKeys.Add(fid + ":" + bucket))
+                            {
+                                // Ensure no cycle before linking activeFont -> dynTmp
+                                UnlinkOriginalFromDyn(dynTmp, activeFont);
+                                if (TryAddToIl2CppListProperty(activeFont, "fallbackFontAssetTable", dynTmp))
+                                    fontChanged = true;
+                            }
+                        }
+                    }
+
+                    if (fontChanged)
+                    {
+                        try
+                        {
+                            t.GetMethod("SetAllDirty", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)
+                             ?.Invoke(comp, null);
+                        }
+                        catch { }
                     }
                 }
 
@@ -243,6 +312,96 @@ namespace UniTrans.IL2CPP.Fonts
             catch { }
         }
 
+        private void EnsureUniversalFallbackChain(object primaryDynTmp, string preferredFontName, string bucket)
+        {
+            if (primaryDynTmp == null || !_chainedDynBuckets.Add(bucket)) return;
+
+            var secondaryBuckets = new List<string>(3);
+            if (bucket != "default")
+                secondaryBuckets.Add("default");
+            if (bucket != "japanese" && bucket != "chinese" && bucket != "korean" && bucket != "cjk_fallback")
+                secondaryBuckets.Add("cjk_fallback");
+            if (bucket != "symbols")
+                secondaryBuckets.Add("symbols");
+
+            int attached = 0;
+            for (int i = 0; i < secondaryBuckets.Count; i++)
+            {
+                var fbBucket = secondaryBuckets[i];
+                var fbFont = GetOrCreateTmpFontAsset(preferredFontName, fbBucket);
+                if (fbFont != null && !AreSameUnityObject(primaryDynTmp, fbFont))
+                {
+                    if (TryAddToIl2CppListProperty(primaryDynTmp, "fallbackFontAssetTable", fbFont))
+                        attached++;
+                    EnsureTmpGlobalFallback(preferredFontName, fbBucket);
+                }
+            }
+
+            if (attached > 0)
+                _log?.Invoke($"[IL2CPP Font] Chained {attached} universal fallback font(s) onto '{bucket}' (CJK/full-width/symbol protection active).");
+        }
+
+        private void LinkOriginalFontAsFallback(object dynTmp, object origFont, string bucket)
+        {
+            int dynId = Il2CppUnityHelper.GetInstanceId(dynTmp);
+            int origId = Il2CppUnityHelper.GetInstanceId(origFont);
+            if (dynId == 0 || origId == 0 || dynId == origId) return;
+
+            string pairKey = dynId + "->" + origId;
+            if (!_linkedOrigToDyn.Add(pairKey)) return;
+
+            // Cap original game fonts chained onto one dynamic font to keep lookup fast
+            _origCountPerDyn.TryGetValue(dynId, out int curCount);
+            if (curCount >= 8) return;
+
+            // Break any reverse link (origFont -> dynTmp) so fallback graph stays strictly acyclic
+            TryRemoveFromIl2CppListProperty(origFont, "fallbackFontAssetTable", dynTmp);
+            _patchedTmpKeys.Remove(origId + ":" + bucket);
+
+            if (TryAddToIl2CppListProperty(dynTmp, "fallbackFontAssetTable", origFont, insertFirst: true))
+            {
+                _origCountPerDyn[dynId] = curCount + 1;
+                _log?.Invoke($"[IL2CPP Font] Preserved original game TMP font as fallback on '{bucket}' override.");
+            }
+        }
+
+        private void UnlinkOriginalFromDyn(object dynTmp, object origFont)
+        {
+            int dynId = Il2CppUnityHelper.GetInstanceId(dynTmp);
+            int origId = Il2CppUnityHelper.GetInstanceId(origFont);
+            if (dynId == 0 || origId == 0) return;
+
+            string pairKey = dynId + "->" + origId;
+            if (_linkedOrigToDyn.Remove(pairKey))
+            {
+                TryRemoveFromIl2CppListProperty(dynTmp, "fallbackFontAssetTable", origFont);
+                if (_origCountPerDyn.TryGetValue(dynId, out int c) && c > 0)
+                    _origCountPerDyn[dynId] = c - 1;
+            }
+        }
+
+        private bool IsOurDynamicTmpFont(object fontObj)
+        {
+            if (fontObj == null) return false;
+            int id = Il2CppUnityHelper.GetInstanceId(fontObj);
+            return id != 0 && _dynamicTmpFontIds.Contains(id);
+        }
+
+        private object GetSavedOriginalFont(int compId)
+        {
+            if (compId == 0) return null;
+            return _originalTmpFonts.TryGetValue(compId, out var wr) ? wr.Target : null;
+        }
+
+        private static bool AreSameUnityObject(object a, object b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null) return false;
+            int idA = Il2CppUnityHelper.GetInstanceId(a);
+            int idB = Il2CppUnityHelper.GetInstanceId(b);
+            return idA != 0 && idA == idB;
+        }
+
         private void EnsureTmpGlobalFallback(string preferredFontName, string scriptBucket = "default")
         {
             string bucket = string.IsNullOrEmpty(scriptBucket) ? "default" : scriptBucket;
@@ -259,12 +418,24 @@ namespace UniTrans.IL2CPP.Fonts
                 var listObj = prop?.GetValue(null, null);
                 if (listObj != null)
                 {
-                    listObj.GetType().GetMethod("Add")?.Invoke(listObj, new[] { dynTmp });
+                    var contains = listObj.GetType().GetMethod("Contains");
+                    bool already = contains != null && (bool)contains.Invoke(listObj, new[] { dynTmp });
+                    if (!already)
+                        listObj.GetType().GetMethod("Add")?.Invoke(listObj, new[] { dynTmp });
                     _tmpGlobalPatchedBuckets.Add(bucket);
                     _log?.Invoke($"[IL2CPP Font] Registered TMP fallback globally ({bucket}).");
                 }
             }
             catch { }
+        }
+
+        private void RegisterDynamicTmpFont(string bucket, object created, string logMsg)
+        {
+            _dynamicTmpFonts[bucket] = created;
+            int id = Il2CppUnityHelper.GetInstanceId(created);
+            if (id != 0) _dynamicTmpFontIds.Add(id);
+            Il2CppUnityHelper.MarkDontDestroyOnLoad(created);
+            _log?.Invoke(logMsg);
         }
 
         private object GetOrCreateTmpFontAsset(string preferredFontName, string scriptBucket = "default")
@@ -298,9 +469,7 @@ namespace UniTrans.IL2CPP.Fonts
                             var created = createOs.Invoke(null, new object[] { fam, "Regular", 90 });
                             if (Il2CppUnityHelper.IsUnityObjectAlive(created))
                             {
-                                _dynamicTmpFonts[bucket] = created;
-                                Il2CppUnityHelper.MarkDontDestroyOnLoad(created);
-                                _log?.Invoke($"[IL2CPP Font] Created dynamic TMP_FontAsset from OS family ({bucket}: {fam}).");
+                                RegisterDynamicTmpFont(bucket, created, $"[IL2CPP Font] Created dynamic TMP_FontAsset from OS family ({bucket}: {fam}).");
                                 return created;
                             }
                         }
@@ -332,9 +501,7 @@ namespace UniTrans.IL2CPP.Fonts
                             var created = create.Invoke(null, new object[] { ttfFont });
                             if (Il2CppUnityHelper.IsUnityObjectAlive(created))
                             {
-                                _dynamicTmpFonts[bucket] = created;
-                                Il2CppUnityHelper.MarkDontDestroyOnLoad(created);
-                                _log?.Invoke($"[IL2CPP Font] Created dynamic TMP_FontAsset from TTF ({bucket}: {Path.GetFileName(ttfPath)}).");
+                                RegisterDynamicTmpFont(bucket, created, $"[IL2CPP Font] Created dynamic TMP_FontAsset from TTF ({bucket}: {Path.GetFileName(ttfPath)}).");
                                 return created;
                             }
                         }
@@ -351,9 +518,7 @@ namespace UniTrans.IL2CPP.Fonts
                         var created = create.Invoke(null, new object[] { osFont });
                         if (Il2CppUnityHelper.IsUnityObjectAlive(created))
                         {
-                            _dynamicTmpFonts[bucket] = created;
-                            Il2CppUnityHelper.MarkDontDestroyOnLoad(created);
-                            _log?.Invoke($"[IL2CPP Font] Created dynamic TMP_FontAsset ({bucket}).");
+                            RegisterDynamicTmpFont(bucket, created, $"[IL2CPP Font] Created dynamic TMP_FontAsset ({bucket}).");
                             return created;
                         }
                     }
@@ -390,6 +555,12 @@ namespace UniTrans.IL2CPP.Fonts
                 case "japanese":
                     candidates.AddRange(new[] { "YuGothR.ttc", "meiryo.ttc", "msgothic.ttc", "segoeui.ttf" });
                     break;
+                case "cjk_fallback":
+                    candidates.AddRange(new[] { "YuGothR.ttc", "meiryo.ttc", "msyh.ttc", "malgun.ttf", "msgothic.ttc" });
+                    break;
+                case "symbols":
+                    candidates.AddRange(new[] { "seguisym.ttf", "cambria.ttc", "segoeui.ttf" });
+                    break;
                 default:
                 {
                     var lower = (fontName ?? string.Empty).ToLowerInvariant();
@@ -413,17 +584,58 @@ namespace UniTrans.IL2CPP.Fonts
             return null;
         }
 
-        private static void TryAddToIl2CppListProperty(object owner, string propName, object item)
+        private static bool TryAddToIl2CppListProperty(object owner, string propName, object item, bool insertFirst = false)
         {
+            if (owner == null || item == null || AreSameUnityObject(owner, item)) return false;
+            try
+            {
+                var p = owner.GetType().GetProperty(propName, BindingFlags.Public | BindingFlags.Instance);
+                if (p == null) return false;
+                var listObj = p.GetValue(owner, null);
+                if (listObj == null && p.CanWrite)
+                {
+                    listObj = Activator.CreateInstance(p.PropertyType);
+                    if (listObj != null)
+                        p.SetValue(owner, listObj, null);
+                }
+                if (listObj == null) return false;
+
+                var listType = listObj.GetType();
+                var contains = listType.GetMethod("Contains");
+                if (contains != null && (bool)contains.Invoke(listObj, new[] { item }))
+                    return false;
+
+                if (insertFirst)
+                {
+                    var insert = listType.GetMethod("Insert", new[] { typeof(int), item.GetType() })
+                              ?? listType.GetMethod("Insert");
+                    if (insert != null)
+                    {
+                        insert.Invoke(listObj, new object[] { 0, item });
+                        return true;
+                    }
+                }
+
+                var add = listType.GetMethod("Add");
+                if (add != null)
+                {
+                    add.Invoke(listObj, new[] { item });
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static void TryRemoveFromIl2CppListProperty(object owner, string propName, object item)
+        {
+            if (owner == null || item == null) return;
             try
             {
                 var p = owner.GetType().GetProperty(propName, BindingFlags.Public | BindingFlags.Instance);
                 var listObj = p?.GetValue(owner, null);
                 if (listObj == null) return;
-                var contains = listObj.GetType().GetMethod("Contains");
-                if (contains != null && (bool)contains.Invoke(listObj, new[] { item }))
-                    return;
-                listObj.GetType().GetMethod("Add")?.Invoke(listObj, new[] { item });
+                listObj.GetType().GetMethod("Remove")?.Invoke(listObj, new[] { item });
             }
             catch { }
         }

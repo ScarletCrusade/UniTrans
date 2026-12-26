@@ -19,9 +19,14 @@ namespace UniTrans.Mono.Fonts
         private readonly Action<string> _log;
         private readonly Dictionary<string, Font> _dynamicOsFonts = new Dictionary<string, Font>();
         private readonly Dictionary<string, object> _dynamicTmpFontAssets = new Dictionary<string, object>();
+        private readonly HashSet<int> _dynamicTmpFontIds = new HashSet<int>();
         private readonly HashSet<string> _tmpFallbackAttempted = new HashSet<string>();
         private readonly HashSet<string> _tmpGlobalPatchedBuckets = new HashSet<string>();
+        private readonly HashSet<string> _chainedDynBuckets = new HashSet<string>();
         private readonly HashSet<string> _patchedTmpFontKeys = new HashSet<string>();
+        private readonly HashSet<string> _linkedOrigToDyn = new HashSet<string>();
+        private readonly Dictionary<int, int> _origCountPerDyn = new Dictionary<int, int>();
+        private readonly Dictionary<int, WeakReference> _originalTmpFonts = new Dictionary<int, WeakReference>();
 
         private Type _tmpFontAssetType;
         private Type _tmpSettingsType;
@@ -55,15 +60,19 @@ namespace UniTrans.Mono.Fonts
             switch (bucket)
             {
                 case "sea_brahmic":
-                    return new[] { "Leelawadee UI", "Tahoma", "Segoe UI" };
+                    return new[] { "Leelawadee UI", "Tahoma", "Segoe UI", "Yu Gothic", "Segoe UI Symbol" };
                 case "myanmar":
-                    return new[] { "Myanmar Text", "Segoe UI" };
+                    return new[] { "Myanmar Text", "Segoe UI", "Yu Gothic", "Segoe UI Symbol" };
                 case "korean":
-                    return new[] { "Malgun Gothic", "Segoe UI" };
+                    return new[] { "Malgun Gothic", "Segoe UI", "Yu Gothic", "Segoe UI Symbol" };
                 case "chinese":
-                    return new[] { "Microsoft YaHei", "SimHei", "Segoe UI" };
+                    return new[] { "Microsoft YaHei", "SimHei", "Segoe UI", "Yu Gothic", "Segoe UI Symbol" };
                 case "japanese":
-                    return new[] { "Yu Gothic", "Meiryo", "MS Gothic", "Segoe UI" };
+                    return new[] { "Yu Gothic", "Meiryo", "MS Gothic", "Segoe UI", "Segoe UI Symbol" };
+                case "cjk_fallback":
+                    return new[] { "Yu Gothic", "Meiryo", "Microsoft YaHei", "Malgun Gothic", "MS Gothic" };
+                case "symbols":
+                    return new[] { "Segoe UI Symbol", "Cambria Math", "Segoe UI" };
                 default:
                 {
                     var list = new List<string>();
@@ -73,6 +82,9 @@ namespace UniTrans.Mono.Fonts
                     list.Add("Tahoma");
                     list.Add("Arial");
                     list.Add("Noto Sans");
+                    list.Add("Yu Gothic");
+                    list.Add("Microsoft YaHei");
+                    list.Add("Segoe UI Symbol");
                     return list.ToArray();
                 }
             }
@@ -103,6 +115,16 @@ namespace UniTrans.Mono.Fonts
             }
 
             return null;
+        }
+
+        public void EnsureGlobalFallbacks(RuntimeConfig cfg)
+        {
+            if (cfg == null || !cfg.TranslationEnabled) return;
+            var bucket = ResolveScriptBucket(cfg.TargetLang, string.Empty);
+            EnsureTmpGlobalFallback(cfg.FontOverrideName, bucket);
+            var primary = GetOrCreateDynamicTmpFontAsset(cfg.FontOverrideName, bucket);
+            if (primary != null)
+                EnsureUniversalFallbackChain(primary, cfg.FontOverrideName, bucket);
         }
 
         public void EnsureTmpGlobalFallback(string preferredFontName, string scriptBucket = "default")
@@ -192,29 +214,70 @@ namespace UniTrans.Mono.Fonts
                 var type = tmpComp.GetType();
                 var fontProp = type.GetProperty("font", BindingFlags.Public | BindingFlags.Instance);
                 var curTmpFont = fontProp?.GetValue(tmpComp, null);
+                int compId = tmpComp.GetInstanceID();
+                bool fontChanged = false;
 
                 if (dynTmp != null)
                 {
-                    if (cfg.ForceFontOverride && fontProp != null && fontProp.CanWrite && !ReferenceEquals(curTmpFont, dynTmp))
+                    EnsureUniversalFallbackChain(dynTmp, cfg.FontOverrideName, bucket);
+
+                    if (curTmpFont is UnityEngine.Object curOrigObj && curOrigObj != null &&
+                        !IsOurDynamicTmpFont(curTmpFont) && !_originalTmpFonts.ContainsKey(compId))
                     {
-                        fontProp.SetValue(tmpComp, dynTmp, null);
+                        _originalTmpFonts[compId] = new WeakReference(curOrigObj);
                     }
-                    else if (curTmpFont is UnityEngine.Object curObj && curObj != null)
+
+                    if (cfg.ForceFontOverride && fontProp != null && fontProp.CanWrite)
                     {
-                        string patchKey = curObj.GetInstanceID() + ":" + bucket;
-                        if (_patchedTmpFontKeys.Add(patchKey))
+                        var origFont = (!IsOurDynamicTmpFont(curTmpFont) ? curTmpFont : null)
+                                       ?? GetSavedOriginalFont(compId);
+                        if (origFont is UnityEngine.Object origUo && origUo != null)
                         {
-                            AttachFallbackToTmpFontAsset(curTmpFont, dynTmp);
+                            LinkOriginalFontAsFallback(dynTmp, origFont, bucket);
+                        }
+
+                        if (!ReferenceEquals(curTmpFont, dynTmp))
+                        {
+                            fontProp.SetValue(tmpComp, dynTmp, null);
+                            fontChanged = true;
+                        }
+                    }
+                    else
+                    {
+                        object activeFont = curTmpFont;
+                        if (IsOurDynamicTmpFont(curTmpFont))
+                        {
+                            var savedOrig = GetSavedOriginalFont(compId);
+                            if (savedOrig is UnityEngine.Object savedUo && savedUo != null && fontProp != null && fontProp.CanWrite)
+                            {
+                                fontProp.SetValue(tmpComp, savedOrig, null);
+                                activeFont = savedOrig;
+                                fontChanged = true;
+                            }
+                        }
+
+                        if (activeFont is UnityEngine.Object curObj && curObj != null && !IsOurDynamicTmpFont(activeFont))
+                        {
+                            string patchKey = curObj.GetInstanceID() + ":" + bucket;
+                            if (_patchedTmpFontKeys.Add(patchKey))
+                            {
+                                UnlinkOriginalFromDyn(dynTmp, activeFont);
+                                if (AttachFallbackToTmpFontAsset(activeFont, dynTmp))
+                                    fontChanged = true;
+                            }
                         }
                     }
 
-                    // Ensure TextMeshPro refreshes its cached glyph mesh after fallback attachment
-                    try
+                    // Ensure TextMeshPro refreshes its cached glyph mesh after font/fallback changes
+                    if (fontChanged)
                     {
-                        var setAllDirty = type.GetMethod("SetAllDirty", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
-                        setAllDirty?.Invoke(tmpComp, null);
+                        try
+                        {
+                            var setAllDirty = type.GetMethod("SetAllDirty", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+                            setAllDirty?.Invoke(tmpComp, null);
+                        }
+                        catch { }
                     }
-                    catch { }
                 }
 
                 if (cfg.AutoResizeUi)
@@ -246,6 +309,85 @@ namespace UniTrans.Mono.Fonts
             {
                 // Ignore version differences safely
             }
+        }
+
+        private void EnsureUniversalFallbackChain(object primaryDynTmp, string preferredFontName, string bucket)
+        {
+            if (primaryDynTmp == null || !_chainedDynBuckets.Add(bucket)) return;
+
+            var secondaryBuckets = new List<string>(3);
+            if (bucket != "default")
+                secondaryBuckets.Add("default");
+            if (bucket != "japanese" && bucket != "chinese" && bucket != "korean" && bucket != "cjk_fallback")
+                secondaryBuckets.Add("cjk_fallback");
+            if (bucket != "symbols")
+                secondaryBuckets.Add("symbols");
+
+            int attached = 0;
+            for (int i = 0; i < secondaryBuckets.Count; i++)
+            {
+                var fbBucket = secondaryBuckets[i];
+                var fbFont = GetOrCreateDynamicTmpFontAsset(preferredFontName, fbBucket);
+                if (fbFont != null && !ReferenceEquals(primaryDynTmp, fbFont))
+                {
+                    if (AttachFallbackToTmpFontAsset(primaryDynTmp, fbFont))
+                        attached++;
+                    EnsureTmpGlobalFallback(preferredFontName, fbBucket);
+                }
+            }
+
+            if (attached > 0)
+                _log?.Invoke($"[Font] Chained {attached} universal fallback font(s) onto '{bucket}' (CJK/full-width/symbol protection active).");
+        }
+
+        private void LinkOriginalFontAsFallback(object dynTmp, object origFont, string bucket)
+        {
+            if (!(dynTmp is UnityEngine.Object dynUo) || !(origFont is UnityEngine.Object origUo)) return;
+            if (dynUo == null || origUo == null) return;
+            int dynId = dynUo.GetInstanceID();
+            int origId = origUo.GetInstanceID();
+            if (dynId == origId) return;
+
+            string pairKey = dynId + "->" + origId;
+            if (!_linkedOrigToDyn.Add(pairKey)) return;
+
+            _origCountPerDyn.TryGetValue(dynId, out int curCount);
+            if (curCount >= 8) return;
+
+            // Break any reverse link (origFont -> dynTmp) so fallback graph stays strictly acyclic
+            DetachFallbackFromTmpFontAsset(origFont, dynTmp);
+            _patchedTmpFontKeys.Remove(origId + ":" + bucket);
+
+            if (AttachFallbackToTmpFontAsset(dynTmp, origFont, insertFirst: true))
+            {
+                _origCountPerDyn[dynId] = curCount + 1;
+                _log?.Invoke($"[Font] Preserved original game TMP font as fallback on '{bucket}' override.");
+            }
+        }
+
+        private void UnlinkOriginalFromDyn(object dynTmp, object origFont)
+        {
+            if (!(dynTmp is UnityEngine.Object dynUo) || !(origFont is UnityEngine.Object origUo)) return;
+            if (dynUo == null || origUo == null) return;
+            int dynId = dynUo.GetInstanceID();
+            int origId = origUo.GetInstanceID();
+            string pairKey = dynId + "->" + origId;
+            if (_linkedOrigToDyn.Remove(pairKey))
+            {
+                DetachFallbackFromTmpFontAsset(dynTmp, origFont);
+                if (_origCountPerDyn.TryGetValue(dynId, out int c) && c > 0)
+                    _origCountPerDyn[dynId] = c - 1;
+            }
+        }
+
+        private bool IsOurDynamicTmpFont(object fontObj)
+        {
+            return fontObj is UnityEngine.Object uo && uo != null && _dynamicTmpFontIds.Contains(uo.GetInstanceID());
+        }
+
+        private object GetSavedOriginalFont(int compId)
+        {
+            return _originalTmpFonts.TryGetValue(compId, out var wr) ? wr.Target : null;
         }
 
         private object GetOrCreateDynamicTmpFontAsset(string preferredFontName, string scriptBucket = "default")
@@ -384,6 +526,7 @@ namespace UniTrans.Mono.Fonts
             UnityEngine.Object.DontDestroyOnLoad(created);
             created.hideFlags = HideFlags.HideAndDontSave;
             _dynamicTmpFontAssets[bucket] = created;
+            _dynamicTmpFontIds.Add(created.GetInstanceID());
             _log?.Invoke($"[Font] Created dynamic TMP_FontAsset fallback ({bucket}) via {sourceLabel}.");
         }
 
@@ -412,6 +555,12 @@ namespace UniTrans.Mono.Fonts
                     case "japanese":
                         candidates.AddRange(new[] { "YuGothR.ttc", "meiryo.ttc", "msgothic.ttc", "segoeui.ttf" });
                         break;
+                    case "cjk_fallback":
+                        candidates.AddRange(new[] { "YuGothR.ttc", "meiryo.ttc", "msyh.ttc", "malgun.ttf", "msgothic.ttc" });
+                        break;
+                    case "symbols":
+                        candidates.AddRange(new[] { "seguisym.ttf", "cambria.ttc", "segoeui.ttf" });
+                        break;
                     default:
                     {
                         var lower = (fontName ?? string.Empty).ToLowerInvariant();
@@ -437,14 +586,16 @@ namespace UniTrans.Mono.Fonts
             return null;
         }
 
-        private void AttachFallbackToTmpFontAsset(object targetFontAsset, object fallbackFontAsset)
+        private bool AttachFallbackToTmpFontAsset(object targetFontAsset, object fallbackFontAsset, bool insertFirst = false)
         {
+            if (targetFontAsset == null || fallbackFontAsset == null || ReferenceEquals(targetFontAsset, fallbackFontAsset))
+                return false;
             try
             {
                 var t = targetFontAsset.GetType();
                 var tableProp = t.GetProperty("fallbackFontAssetTable", BindingFlags.Public | BindingFlags.Instance)
                              ?? t.GetProperty("fallbackFontAssets", BindingFlags.Public | BindingFlags.Instance);
-                if (tableProp == null) return;
+                if (tableProp == null) return false;
 
                 var list = tableProp.GetValue(targetFontAsset, null) as IList;
                 if (list == null)
@@ -455,12 +606,32 @@ namespace UniTrans.Mono.Fonts
                 }
 
                 if (!list.Contains(fallbackFontAsset))
-                    list.Add(fallbackFontAsset);
+                {
+                    if (insertFirst) list.Insert(0, fallbackFontAsset);
+                    else list.Add(fallbackFontAsset);
+                    return true;
+                }
             }
             catch
             {
                 // Ignore read-only asset tables
             }
+            return false;
+        }
+
+        private void DetachFallbackFromTmpFontAsset(object targetFontAsset, object fallbackFontAsset)
+        {
+            if (targetFontAsset == null || fallbackFontAsset == null) return;
+            try
+            {
+                var t = targetFontAsset.GetType();
+                var tableProp = t.GetProperty("fallbackFontAssetTable", BindingFlags.Public | BindingFlags.Instance)
+                             ?? t.GetProperty("fallbackFontAssets", BindingFlags.Public | BindingFlags.Instance);
+                var list = tableProp?.GetValue(targetFontAsset, null) as IList;
+                if (list != null && list.Contains(fallbackFontAsset))
+                    list.Remove(fallbackFontAsset);
+            }
+            catch { }
         }
 
         private static bool NeedsUnicodeFallback(Font font, string text)
