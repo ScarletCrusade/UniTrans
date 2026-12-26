@@ -225,6 +225,7 @@ export const my: Dict = {
   es3CopyKeyBtn: 'ကူးယူရန်',
 
   scanSteamBtn: 'Steam Library စကန်ဖတ်ရန်',
+  scanHookedBtn: 'Hook လုပ်ဖူးသော ဂိမ်းများရှာရန်',
   steamPanelTitle: 'Valve Steam Library Unity ဂိမ်းရှာဖွေစက်',
   steamScanning: 'Steam Library ဖိုဒါများကို စကန်ဖတ်နေသည်...',
   steamNotFound: 'Steam ဖိုဒါကို အလိုအလျောက်မတွေ့ပါ။ "Steam ဖိုဒါရွေးရန်" နှိပ်ပြီး steamapps ပါသောဖိုဒါကို ရွေးပါ။',
@@ -247,6 +248,10 @@ export const my: Dict = {
   aboutOfficialGithub: 'တရားဝင် GitHub',
   aboutFreeTitle: '၁၀၀% အခမဲ့နှင့် Open-Source',
   aboutScamWarning: 'ဤကိရိယာသည် ၁၀၀% အခမဲ့ဖြစ်ပါသည်။ ငွေပေးဝယ်ခဲ့ပါက လိမ်လည်ခံရခြင်း (Scam) ဖြစ်ပါသည်!',
+  aboutDataDirLabel: 'အမြဲတမ်းဒေတာဖိုဒါ (ဗားရှင်းအသစ်တင်တိုင်း ဆက်လက်သိမ်းဆည်းသည်)',
+  openDataDirBtn: 'ဒေတာဖိုဒါဖွင့်ရန်',
+  storagePersistentBadge: 'အပ်ဒိတ်တိုင်း သိမ်းဆည်းထားသည်',
+  storagePortableBadge: 'Portable မုဒ် (portable.mode)',
 };
 
 export const km: Dict = {
@@ -472,6 +477,7 @@ export const km: Dict = {
   es3CopyKeyBtn: 'ចម្លង',
 
   scanSteamBtn: 'ស្កេន Steam Library',
+  scanHookedBtn: 'ស្តារហ្គេមដែលធ្លាប់ Hook',
   steamPanelTitle: 'ស្កេនហ្គេម Unity ពីបណ្ណាល័យ Valve Steam',
   steamScanning: 'កំពុងស្កេនថត Steam Library...',
   steamNotFound: 'រកមិនឃើញ Steam ដោយស្វ័យប្រវត្តិទេ។ ចុច "ជ្រើសថត Steam" ហើយជ្រើសថតដែលមាន steamapps។',
@@ -494,6 +500,10 @@ export const km: Dict = {
   aboutOfficialGithub: 'GitHub ផ្លូវការ',
   aboutFreeTitle: 'ឥតគិតថ្លៃ 100% & Open-Source',
   aboutScamWarning: 'ឧបករណ៍នេះគឺឥតគិតថ្លៃ 100%។ ប្រសិនបើអ្នកបានបង់ប្រាក់ទិញវា អ្នកត្រូវបានគេបោកប្រាស់ (Scam) ហើយ!',
+  aboutDataDirLabel: 'ថតទិន្នន័យអចិន្ត្រៃយ៍ (រក្សាទុកឆ្លងកាត់ការអាប់ដេត)',
+  openDataDirBtn: 'បើកថតទិន្នន័យ',
+  storagePersistentBadge: 'រក្សាទុកឆ្លងកាត់ការអាប់ដេត',
+  storagePortableBadge: 'របៀប Portable (portable.mode)',
 };
 
 export const lo: Dict = {
@@ -719,6 +729,7 @@ export const lo: Dict = {
   es3CopyKeyBtn: 'ສຳເນົາ',
 
   scanSteamBtn: 'ສະແກນ Steam Library',
+  scanHookedBtn: 'ກູ້ຄືນເກມທີ່ເຄີຍ Hook',
   steamPanelTitle: 'ຕົວສະແກນເກມ Unity ຈາກຄັງ Valve Steam',
   steamScanning: 'ກຳລັງສະແກນໂຟນເດີ Steam Library...',
   steamNotFound: 'ບໍ່ພົບ Steam ອັດຕະໂນມັດ. ກົດ "ເລືອກໂຟນເດີ Steam" ແລ້ວເລືອກໂຟນເດີທີ່ມີ steamapps.',
@@ -741,4 +752,8 @@ export const lo: Dict = {
   aboutOfficialGithub: 'GitHub ທາງການ',
   aboutFreeTitle: 'ຟຣີ 100% & Open-Source',
   aboutScamWarning: 'ເຄື່ອງມືນີ້ແມ່ນຟຣີ 100%. ຖ້າທ່ານຈ່າຍເງິນຊື້ເຄື່ອງມືນີ້ ທ່ານຖືກຫຼອກລວງ (Scam) ແລ້ວ!',
+  aboutDataDirLabel: 'ໂຟນເດີຂໍ້ມູນຖາວອນ (ເກັບໄວ້ຕະຫຼອດເຖິງແມ່ນອັບເດດເວີຊັນ)',
+  openDataDirBtn: 'ເປີດໂຟນເດີຂໍ້ມູນ',
+  storagePersistentBadge: 'ເກັບໄວ້ຂ້າມທຸກການອັບເດດ',
+  storagePortableBadge: 'ໂໝດ Portable (portable.mode)',
 };

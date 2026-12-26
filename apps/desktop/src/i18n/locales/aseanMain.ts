@@ -225,6 +225,7 @@ export const th: Dict = {
   es3CopyKeyBtn: 'คัดลอก',
 
   scanSteamBtn: 'สแกนเกมจาก Steam Library',
+  scanHookedBtn: 'กู้คืนเกมที่เคย Hook',
   steamPanelTitle: 'สแกนเกม Unity จากคลัง Valve Steam',
   steamScanning: 'กำลังสแกนโฟลเดอร์ Steam Library...',
   steamNotFound: 'ไม่พบโฟลเดอร์ติดตั้ง Steam อัตโนมัติ กด "เลือกโฟลเดอร์ Steam" เพื่อระบุโฟลเดอร์ที่มี steamapps',
@@ -247,6 +248,10 @@ export const th: Dict = {
   aboutOfficialGithub: 'หน้า GitHub อย่างเป็นทางการ',
   aboutFreeTitle: 'ซอฟต์แวร์ฟรี & โอเพนซอร์ส 100%',
   aboutScamWarning: 'เครื่องมือนี้ใช้งานฟรี 100% หากคุณเสียเงินซื้อเครื่องมือนี้ แสดงว่าคุณถูกหลอก (Scam)!',
+  aboutDataDirLabel: 'โฟลเดอร์ข้อมูลถาวร (เก็บไว้ข้ามทุกเวอร์ชันอัปเดต)',
+  openDataDirBtn: 'เปิดโฟลเดอร์ข้อมูล',
+  storagePersistentBadge: 'บันทึกถาวรข้ามเวอร์ชัน',
+  storagePortableBadge: 'โหมดพกพา (portable.mode)',
 };
 
 export const id: Dict = {
@@ -472,6 +477,7 @@ export const id: Dict = {
   es3CopyKeyBtn: 'Salin',
 
   scanSteamBtn: 'Pindai Steam Library',
+  scanHookedBtn: 'Pulihkan Game yang Pernah Hook',
   steamPanelTitle: 'Pemindai Game Unity Pustaka Valve Steam',
   steamScanning: 'Memindai folder Steam Library...',
   steamNotFound: 'Instalasi Steam tidak terdeteksi otomatis. Klik "Pilih Folder Steam" dan pilih folder yang berisi steamapps.',
@@ -494,6 +500,10 @@ export const id: Dict = {
   aboutOfficialGithub: 'GitHub Resmi',
   aboutFreeTitle: '100% Gratis & Sumber Terbuka',
   aboutScamWarning: 'Alat ini 100% gratis. Jika Anda membayar untuk membeli alat ini, Anda telah ditipu (scam)!',
+  aboutDataDirLabel: 'Folder Data Permanen (Tetap tersimpan saat pembaruan)',
+  openDataDirBtn: 'Buka Folder Data',
+  storagePersistentBadge: 'Tersimpan antar pembaruan',
+  storagePortableBadge: 'Mode Portabel (portable.mode)',
 };
 
 export const ms: Dict = {
@@ -719,6 +729,7 @@ export const ms: Dict = {
   es3CopyKeyBtn: 'Salin',
 
   scanSteamBtn: 'Imbas Steam Library',
+  scanHookedBtn: 'Pulihkan Permainan Pernah Hook',
   steamPanelTitle: 'Pengimbas Permainan Unity Pustaka Valve Steam',
   steamScanning: 'Mengimbas folder Steam Library...',
   steamNotFound: 'Pemasangan Steam tidak dikesan automatik. Klik "Pilih Folder Steam" dan pilih folder yang mengandungi steamapps.',
@@ -741,6 +752,10 @@ export const ms: Dict = {
   aboutOfficialGithub: 'GitHub Rasmi',
   aboutFreeTitle: '100% Percuma & Sumber Terbuka',
   aboutScamWarning: 'Alat ini 100% percuma. Jika anda membayar untuk membeli alat ini, anda telah ditipu (scam)!',
+  aboutDataDirLabel: 'Folder Data Kekal (Dikekalkan merentasi kemas kini)',
+  openDataDirBtn: 'Buka Folder Data',
+  storagePersistentBadge: 'Kekal merentasi kemas kini',
+  storagePortableBadge: 'Mod Mudah Alih (portable.mode)',
 };
 
 export const tl: Dict = {
@@ -966,6 +981,7 @@ export const tl: Dict = {
   es3CopyKeyBtn: 'Kopyahin',
 
   scanSteamBtn: 'I-scan ang Steam Library',
+  scanHookedBtn: 'Hanapin ang mga Na-hook na Laro',
   steamPanelTitle: 'Valve Steam Library Unity Game Scanner',
   steamScanning: 'Ini-scan ang mga folder ng Steam Library...',
   steamNotFound: 'Hindi awtomatikong nakita ang Steam. Pindutin ang "Pumili ng Steam Folder" at piliin ang folder na may steamapps.',
@@ -988,4 +1004,8 @@ export const tl: Dict = {
   aboutOfficialGithub: 'Opisyal na GitHub',
   aboutFreeTitle: '100% Libre at Open-Source',
   aboutScamWarning: 'Ang tool na ito ay 100% libre. Kung nagbayad ka para bilhin ito, ikaw ay na-scam!',
+  aboutDataDirLabel: 'Permanenteng Folder ng Data (Hindi nawawala sa update)',
+  openDataDirBtn: 'Buksan ang Folder ng Data',
+  storagePersistentBadge: 'Nananatili sa mga update',
+  storagePortableBadge: 'Portable Mode (portable.mode)',
 };

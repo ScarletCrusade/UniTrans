@@ -12,6 +12,8 @@ import {
   Info,
   ShieldAlert,
   ExternalLink,
+  FolderOpen,
+  HardDrive,
 } from 'lucide-react';
 import { AppMetaInfo, AppSettings, TranslationProviderId } from '../../shared/types';
 import { I18nKey, useI18n } from '../i18n/translations';
@@ -442,6 +444,34 @@ export const SettingsPage: React.FC<Props> = ({ settings, appInfo, onSaveSetting
             <div className="mt-1 text-sm font-semibold text-emerald-300">MIT • {t('aboutFreeTitle')}</div>
           </div>
         </div>
+
+        {appInfo.dataDir && (
+          <div className="rounded-xl border border-slate-800 bg-surface-950/70 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-slate-300 flex items-center gap-1.5">
+                  <HardDrive className="h-3.5 w-3.5 text-emerald-400" />
+                  {t('aboutDataDirLabel')}
+                </span>
+                <span className="rounded bg-emerald-500/15 border border-emerald-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  {appInfo.storageMode === 'portable'
+                    ? t('storagePortableBadge')
+                    : t('storagePersistentBadge')}
+                </span>
+              </div>
+              <div className="mt-1 truncate font-mono text-[11px] text-slate-400" title={appInfo.dataDir}>
+                {appInfo.dataDir}
+              </div>
+            </div>
+            <button
+              onClick={() => window.unitrans?.openDataDir?.()}
+              className="btn-secondary text-xs py-1.5 shrink-0"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-emerald-400" />
+              {t('openDataDirBtn')}
+            </button>
+          </div>
+        )}
 
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex items-start gap-2.5 text-xs text-amber-100">
           <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />

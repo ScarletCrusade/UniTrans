@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   ConnectedGameStatus,
+  HookedScanResult,
   RuntimeStatusInfo,
   SteamScanResult,
   SteamUnityGameCandidate,
@@ -58,6 +59,7 @@ export const LibraryPage: React.FC<Props> = ({
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [steamOpen, setSteamOpen] = useState(false);
   const [steamScanning, setSteamScanning] = useState(false);
+  const [hookedScanning, setHookedScanning] = useState(false);
   const [steamScanResult, setSteamScanResult] = useState<SteamScanResult | null>(null);
   const [customSteamDirs, setCustomSteamDirs] = useState<string[]>([]);
   const [patchMap, setPatchMap] = useState<Record<string, UncensorPatchSummary[]>>({});
@@ -156,6 +158,34 @@ export const LibraryPage: React.FC<Props> = ({
   const handleBrowse = async () => {
     const picked = await window.unitrans.pickExe();
     if (picked) await handleAddExe(picked);
+  };
+
+  const handleScanHooked = async () => {
+    setHookedScanning(true);
+    try {
+      const res: HookedScanResult = await window.unitrans.scanHookedGames();
+      if (res.canceled) return;
+      onGamesChanged(res.games);
+      if (res.addedCount > 0) {
+        if (!selectedGameId && res.games.length > 0) {
+          onSelectGame(res.games[0].id);
+        }
+        onNotify(
+          `Recovered ${res.addedCount} hooked Unity game(s): ${res.addedNames.join(', ')}${
+            res.alreadyCount > 0 ? ` (${res.alreadyCount} already in library)` : ''
+          }.`,
+          'success'
+        );
+      } else if (res.alreadyCount > 0) {
+        onNotify(`Found ${res.alreadyCount} hooked game(s) — all are already in your library.`, 'info');
+      } else {
+        onNotify(`No previously hooked UniTrans games found in "${res.rootDir}".`, 'info');
+      }
+    } catch (err: any) {
+      onNotify(err?.message || 'Failed to scan for hooked games.', 'error');
+    } finally {
+      setHookedScanning(false);
+    }
   };
 
   const handleDrop = async (e: React.DragEvent) => {
@@ -369,6 +399,18 @@ export const LibraryPage: React.FC<Props> = ({
           >
             {steamScanning ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4 text-sky-300" />}
             {t('scanSteamBtn')}
+          </button>
+          <button
+            disabled={hookedScanning}
+            onClick={handleScanHooked}
+            className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-sm font-semibold text-emerald-200 hover:bg-emerald-500/25 hover:border-emerald-400 transition disabled:opacity-50"
+          >
+            {hookedScanning ? (
+              <RefreshCw className="h-4 w-4 animate-spin" />
+            ) : (
+              <FolderOpen className="h-4 w-4 text-emerald-300" />
+            )}
+            {t('scanHookedBtn')}
           </button>
         </div>
       </div>

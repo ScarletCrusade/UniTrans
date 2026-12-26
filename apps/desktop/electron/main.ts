@@ -21,28 +21,36 @@ import { SaveInspectorService, scanGameAssetsForEs3Passwords } from './services/
 import { maskRichText, unmaskRichText } from './services/richTextMasker';
 import { detectSteamMetaForExe, scanSteamUnityGames } from './services/steamScanner';
 import { UncensorPatchManager } from './services/uncensorPatchManager';
+import {
+  collectLegacyDataDirs,
+  migrateLegacyDataDirs,
+  resolvePersistentDataDir,
+  scanHookedGamesInDir,
+} from './services/dataStorage';
 
 const APP_AUTHOR = 'ScarletCrusade';
 const APP_REPO_URL = 'https://github.com/ScarletCrusade/UniTrans';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 
-function resolveDataDir(): string {
-  if (!app.isPackaged) {
-    return path.join(REPO_ROOT, 'data');
-  }
-  // Prefer portable folder next to UniTrans Studio.exe when writable; fallback to userData
-  const portableBase = process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(app.getPath('exe'));
-  const portableData = path.join(portableBase, 'UniTransData');
-  try {
-    fs.mkdirSync(portableData, { recursive: true });
-    return portableData;
-  } catch {
-    return path.join(app.getPath('userData'), 'UniTransData');
-  }
-}
+const PORTABLE_BASE_DIR = process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(app.getPath('exe'));
+const RESOLVED_STORAGE = resolvePersistentDataDir({
+  appDataDir: app.getPath('appData'),
+  isPackaged: app.isPackaged,
+  portableBaseDir: PORTABLE_BASE_DIR,
+  repoRoot: REPO_ROOT,
+});
+const DATA_DIR = RESOLVED_STORAGE.dataDir;
+const DATA_STORAGE_MODE = RESOLVED_STORAGE.mode;
 
-const DATA_DIR = resolveDataDir();
+// Non-destructively migrate any legacy UniTransData (< v1.8.0) into persistent AppData storage
+const LEGACY_DATA_DIRS = collectLegacyDataDirs(DATA_DIR, {
+  appDataDir: app.getPath('appData'),
+  portableBaseDir: PORTABLE_BASE_DIR,
+  exeDir: path.dirname(app.getPath('exe')),
+  repoRoot: REPO_ROOT,
+});
+const STARTUP_MIGRATION = migrateLegacyDataDirs(DATA_DIR, LEGACY_DATA_DIRS);
 const PACKAGED_PLUGINS_DIR = app.isPackaged ? path.join(process.resourcesPath, 'plugins') : undefined;
 
 const store = new ProfileStore(DATA_DIR);
@@ -89,6 +97,20 @@ function createWindow(): void {
     mainWindow.loadFile(path.join(__dirname, '..', '..', 'dist', 'index.html'));
   }
 
+  mainWindow.webContents.once('did-finish-load', () => {
+    if (
+      STARTUP_MIGRATION.migratedGames > 0 ||
+      STARTUP_MIGRATION.migratedProfiles > 0 ||
+      STARTUP_MIGRATION.migratedRuntimes > 0 ||
+      STARTUP_MIGRATION.migratedSettings
+    ) {
+      broadcast('app:log', {
+        time: new Date().toISOString(),
+        message: `[Storage] Auto-migrated legacy data into ${DATA_DIR} (${STARTUP_MIGRATION.migratedGames} game(s), ${STARTUP_MIGRATION.migratedProfiles} profile(s), ${STARTUP_MIGRATION.migratedRuntimes} runtime(s)).`,
+      });
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -108,7 +130,17 @@ function registerIpcHandlers(): void {
     version: app.getVersion(),
     author: APP_AUTHOR,
     repoUrl: APP_REPO_URL,
+    dataDir: DATA_DIR,
+    storageMode: DATA_STORAGE_MODE,
   }));
+
+  ipcMain.handle('app:open-data-dir', () => {
+    if (DATA_DIR && fs.existsSync(DATA_DIR)) {
+      shell.openPath(DATA_DIR);
+      return true;
+    }
+    return false;
+  });
 
   ipcMain.handle('app:open-external', async (_ev, url: string) => {
     if (typeof url !== 'string') return false;
@@ -121,7 +153,117 @@ function registerIpcHandlers(): void {
   });
 
   // === Library & Detection ===
-  ipcMain.handle('games:list', () => store.getGames());
+  ipcMain.handle('games:list', () => {
+    const games = store.getGames();
+    let dirty = false;
+    for (const g of games) {
+      if (!g.gameDir || !fs.existsSync(g.gameDir)) continue;
+      const hasPlugin =
+        fs.existsSync(path.join(g.gameDir, 'BepInEx', 'plugins', 'UniTrans', 'UniTrans.Mono.dll')) ||
+        fs.existsSync(path.join(g.gameDir, 'BepInEx', 'plugins', 'UniTrans', 'UniTrans.IL2CPP.dll')) ||
+        fs.existsSync(path.join(g.gameDir, 'unitrans_manifest.json'));
+      const hasBep = fs.existsSync(path.join(g.gameDir, 'BepInEx'));
+      if (g.hasUniTransPlugin !== hasPlugin || g.hasExistingBepInEx !== hasBep) {
+        g.hasUniTransPlugin = hasPlugin;
+        g.hasExistingBepInEx = hasBep;
+        dirty = true;
+      }
+    }
+    if (dirty) store.saveGames(games);
+    return games;
+  });
+
+  ipcMain.handle('games:scan-hooked', async (_ev, explicitDir?: string) => {
+    let rootDir = explicitDir?.trim() || '';
+    if (!rootDir) {
+      const existing = store.getGames();
+      const defaultPath =
+        existing.length > 0 && fs.existsSync(path.dirname(existing[0].gameDir))
+          ? path.dirname(existing[0].gameDir)
+          : app.getPath('home');
+      const opts: Electron.OpenDialogOptions = {
+        title: 'Chọn thư mục chứa game Unity đã từng Hook',
+        defaultPath,
+        properties: ['openDirectory'],
+      };
+      const res = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts);
+      if (res.canceled || res.filePaths.length === 0) {
+        return {
+          canceled: true,
+          rootDir: '',
+          foundCount: 0,
+          addedCount: 0,
+          alreadyCount: 0,
+          addedNames: [],
+          games: store.getGames(),
+        };
+      }
+      rootDir = res.filePaths[0];
+    }
+
+    const existingSet = new Set(store.getGames().map((g) => g.exePath.toLowerCase()));
+    const found = scanHookedGamesInDir(rootDir, existingSet);
+    const settings = store.getSettings();
+    const addedNames: string[] = [];
+    let alreadyCount = 0;
+
+    for (const cand of found) {
+      if (cand.alreadyAdded) {
+        alreadyCount++;
+        continue;
+      }
+      const det = cand.detection;
+      const rec = cand.recoveredRuntimeConfig;
+      const profile: UnityGameProfile = {
+        id: store.generateGameId(det.exePath),
+        name: cand.name,
+        exePath: det.exePath,
+        gameDir: det.gameDir,
+        dataDir: det.dataDir,
+        backend: det.backend,
+        arch: det.arch,
+        unityVersion: det.unityVersion,
+        companyName: det.companyName,
+        productName: det.productName,
+        persistentDataPath: det.estimatedSaveDir,
+        hasExistingBepInEx: true,
+        hasUniTransPlugin: true,
+        hasXUnityConflict: det.hasXUnityConflict,
+        steamAppId: cand.steamAppId,
+        addedAt: new Date().toISOString(),
+        runtimeConfig: {
+          sourceLang: rec?.sourceLang || settings.sourceLang || 'ja',
+          targetLang: rec?.targetLang || settings.targetLang || 'vi',
+          translateNonJapanese: rec?.translateNonJapanese ?? false,
+          translationEnabled: rec?.translationEnabled ?? true,
+          autoResizeUi: rec?.autoResizeUi ?? true,
+          forceFontOverride: rec?.forceFontOverride ?? false,
+          unmosaicEnabled: rec?.unmosaicEnabled ?? false,
+          fontOverrideName: rec?.fontOverrideName || 'Segoe UI',
+          fontScale: rec?.fontScale || 1.0,
+        },
+      };
+      store.upsertGame(profile);
+      addedNames.push(profile.name);
+    }
+
+    if (addedNames.length > 0) {
+      broadcast('app:log', {
+        time: new Date().toISOString(),
+        message: `[Recover] Found ${found.length} hooked Unity game(s) in "${rootDir}", restored ${addedNames.length}: ${addedNames.join(', ')}.`,
+      });
+    }
+
+    return {
+      canceled: false,
+      rootDir,
+      foundCount: found.length,
+      addedCount: addedNames.length,
+      alreadyCount,
+      addedNames,
+      games: store.getGames(),
+    };
+  });
 
   ipcMain.handle('games:scan-steam', async (_ev, extraDirs?: string[]) => {
     const existing = new Set(store.getGames().map((g) => g.exePath.toLowerCase()));
@@ -129,10 +271,12 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('games:pick-steam-dir', async () => {
-    const res = await dialog.showOpenDialog({
+    const opts: Electron.OpenDialogOptions = {
       title: 'Chọn thư mục Steam hoặc SteamLibrary (có chứa thư mục steamapps)',
+      defaultPath: app.getPath('home'),
       properties: ['openDirectory'],
-    });
+    };
+    const res = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts);
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0];
   });

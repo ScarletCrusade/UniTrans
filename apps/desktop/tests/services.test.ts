@@ -49,6 +49,11 @@ import {
   resolvePatchTargetRelPaths,
   UncensorPatchManager,
 } from '../electron/services/uncensorPatchManager';
+import {
+  migrateLegacyDataDirs,
+  resolvePersistentDataDir,
+  scanHookedGamesInDir,
+} from '../electron/services/dataStorage';
 import AdmZip from 'adm-zip';
 
 const tempDirs: string[] = [];
@@ -867,5 +872,125 @@ describe('External Uncensor Patch Manager (Smart Alignment, Auto-Backup & LIFO R
     expect(fs.readFileSync(resourcesPath).equals(origResources)).toBe(true);
     expect(fs.existsSync(path.join(gameDir, 'BepInEx', 'plugins', 'ExtraUncensor.dll'))).toBe(false);
     expect(mgr.listPatches('mad_island_test').length).toBe(0);
+  });
+});
+
+describe('Persistent Data Storage, Legacy Auto-Migration & Hooked-Game Recovery', () => {
+  it('resolves persistent AppData storage by default and supports explicit portable.mode opt-in', () => {
+    const fakeAppData = makeTempDir('unitrans-appdata-');
+    const fakeExeDir = makeTempDir('unitrans-exedir-');
+
+    const resDefault = resolvePersistentDataDir({
+      appDataDir: fakeAppData,
+      isPackaged: true,
+      portableBaseDir: fakeExeDir,
+    });
+    expect(resDefault.mode).toBe('persistent');
+    expect(resDefault.dataDir).toBe(path.join(fakeAppData, 'UniTrans Studio', 'UniTransData'));
+    expect(fs.existsSync(resDefault.dataDir)).toBe(true);
+
+    // Explicit USB portable opt-in via portable.mode marker
+    fs.writeFileSync(path.join(fakeExeDir, 'portable.mode'), '', 'utf-8');
+    const resPortable = resolvePersistentDataDir({
+      appDataDir: fakeAppData,
+      isPackaged: true,
+      portableBaseDir: fakeExeDir,
+    });
+    expect(resPortable.mode).toBe('portable');
+    expect(resPortable.dataDir).toBe(path.join(fakeExeDir, 'UniTransData'));
+  });
+
+  it('merges legacy games.json, profiles, settings, and runtime ZIPs without overwriting newer target files', () => {
+    const targetDir = makeTempDir('unitrans-target-data-');
+    const legacyDir = makeTempDir('unitrans-legacy-data-');
+
+    // Target already has gameA and a newer settings.json
+    fs.mkdirSync(path.join(targetDir, 'profiles', 'idA'), { recursive: true });
+    fs.writeFileSync(
+      path.join(targetDir, 'games.json'),
+      JSON.stringify([{ id: 'idA', name: 'Game A Newer', exePath: 'D:\\Games\\A\\GameA.exe' }]),
+      'utf-8'
+    );
+    fs.writeFileSync(
+      path.join(targetDir, 'settings.json'),
+      JSON.stringify({ uiLanguage: 'en', batchSize: 25 }),
+      'utf-8'
+    );
+    fs.writeFileSync(path.join(targetDir, 'profiles', 'idA', 'translations.json'), '{"hello":"newer"}', 'utf-8');
+
+    // Legacy has gameA (duplicate) + gameB (missing in target) + older settings + profile B + BepInEx zip
+    fs.mkdirSync(path.join(legacyDir, 'profiles', 'idA'), { recursive: true });
+    fs.mkdirSync(path.join(legacyDir, 'profiles', 'idB'), { recursive: true });
+    fs.mkdirSync(path.join(legacyDir, 'runtimes'), { recursive: true });
+    fs.writeFileSync(
+      path.join(legacyDir, 'games.json'),
+      JSON.stringify([
+        { id: 'idA', name: 'Game A Old', exePath: 'd:\\games\\a\\gamea.exe' },
+        { id: 'idB', name: 'Game B Legacy', exePath: 'D:\\Games\\B\\GameB.exe' },
+      ]),
+      'utf-8'
+    );
+    fs.writeFileSync(
+      path.join(legacyDir, 'settings.json'),
+      JSON.stringify({ uiLanguage: 'vi', batchSize: 10 }),
+      'utf-8'
+    );
+    fs.writeFileSync(path.join(legacyDir, 'profiles', 'idA', 'translations.json'), '{"hello":"older"}', 'utf-8');
+    fs.writeFileSync(path.join(legacyDir, 'profiles', 'idB', 'translations.json'), '{"hi":"xin chao"}', 'utf-8');
+    fs.writeFileSync(path.join(legacyDir, 'runtimes', 'bepinex-mono-x64.zip'), 'FAKE_ZIP_BYTES', 'utf-8');
+
+    const summary = migrateLegacyDataDirs(targetDir, [legacyDir]);
+    expect(summary.migratedGames).toBe(1);
+    expect(summary.migratedProfiles).toBe(1);
+    expect(summary.migratedSettings).toBe(false);
+    expect(summary.migratedRuntimes).toBe(1);
+
+    const mergedGames = JSON.parse(fs.readFileSync(path.join(targetDir, 'games.json'), 'utf-8'));
+    expect(mergedGames.length).toBe(2);
+    expect(mergedGames[0].name).toBe('Game A Newer');
+    expect(mergedGames[1].name).toBe('Game B Legacy');
+
+    // Target settings & existing profile files must remain untouched
+    expect(JSON.parse(fs.readFileSync(path.join(targetDir, 'settings.json'), 'utf-8')).uiLanguage).toBe('en');
+    expect(fs.readFileSync(path.join(targetDir, 'profiles', 'idA', 'translations.json'), 'utf-8')).toBe('{"hello":"newer"}');
+    expect(fs.readFileSync(path.join(targetDir, 'profiles', 'idB', 'translations.json'), 'utf-8')).toBe('{"hi":"xin chao"}');
+    expect(fs.existsSync(path.join(targetDir, 'runtimes', 'bepinex-mono-x64.zip'))).toBe(true);
+  });
+
+  it('scans nested folders for previously hooked Unity games and recovers runtimeConfig', () => {
+    const gamesRoot = makeTempDir('unitrans-hooked-root-');
+
+    // Nested hooked game 1 (e.g. Root/Pack/GameOne/GameOne.exe)
+    const g1Dir = path.join(gamesRoot, 'Pack', 'GameOne');
+    fs.mkdirSync(path.join(g1Dir, 'GameOne_Data', 'Managed'), { recursive: true });
+    fs.mkdirSync(path.join(g1Dir, 'BepInEx', 'plugins', 'UniTrans'), { recursive: true });
+    const g1Exe = path.join(g1Dir, 'GameOne.exe');
+    writeMinimalPe(g1Exe, 'x64');
+    fs.writeFileSync(path.join(g1Dir, 'UnityPlayer.dll'), 'stub');
+    fs.writeFileSync(path.join(g1Dir, 'GameOne_Data', 'globalgamemanagers'), 'hdr 2021.3.45f2 end');
+    fs.writeFileSync(path.join(g1Dir, 'unitrans_manifest.json'), JSON.stringify({ installedBepInEx: true }), 'utf-8');
+    fs.writeFileSync(
+      path.join(g1Dir, 'BepInEx', 'plugins', 'UniTrans', 'unitrans_runtime.json'),
+      JSON.stringify({ unmosaicEnabled: true, fontScale: 1.15, targetLang: 'vi' }),
+      'utf-8'
+    );
+
+    // Unhooked Unity game 2 — must NOT be returned
+    const g2Dir = path.join(gamesRoot, 'UnhookedGame');
+    fs.mkdirSync(path.join(g2Dir, 'UnhookedGame_Data', 'Managed'), { recursive: true });
+    writeMinimalPe(path.join(g2Dir, 'UnhookedGame.exe'), 'x64');
+    fs.writeFileSync(path.join(g2Dir, 'UnityPlayer.dll'), 'stub');
+
+    const found = scanHookedGamesInDir(gamesRoot, new Set());
+    expect(found.length).toBe(1);
+    expect(found[0].exePath.toLowerCase()).toBe(g1Exe.toLowerCase());
+    expect(found[0].detection.backend).toBe('mono');
+    expect(found[0].alreadyAdded).toBe(false);
+    expect(found[0].recoveredRuntimeConfig?.unmosaicEnabled).toBe(true);
+    expect(found[0].recoveredRuntimeConfig?.fontScale).toBe(1.15);
+
+    // Re-scan with g1Exe in existing set marks alreadyAdded = true
+    const foundAgain = scanHookedGamesInDir(gamesRoot, new Set([g1Exe.toLowerCase()]));
+    expect(foundAgain[0].alreadyAdded).toBe(true);
   });
 });

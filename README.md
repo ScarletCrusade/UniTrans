@@ -17,7 +17,7 @@
 - **Edit in-game stats that Cheat Engine struggles with:** money, gold, points, HP/MP, flags,... and CG unlocks — directly inside Unity's live game data so changes **apply immediately and persist in save files**.
 
 ### Key Features
-- **Drag & Drop + Steam Library Auto-Detection:** Drop any Unity `Game.exe` or click **Scan Steam Library** to auto-detect installed Valve Steam Unity games across all Steam libraries. Automatically detects **Mono** vs **IL2CPP** (`x64`/`x86`) and sets up BepInEx cleanly without modifying original game files (includes 1-click **Clean Unhook**).
+- **Drag & Drop, Steam Auto-Detection & Persistent Library:** Drop any Unity `Game.exe`, click **Scan Steam Library**, or click **Recover Hooked Games** to restore previously hooked games in 1 click. Your game library, translations, settings, backups, and cached runtimes are stored permanently in `%APPDATA%\UniTrans Studio\UniTransData` so **nothing is lost when updating versions** (create an empty `portable.mode` file next to the `.exe` if you prefer USB portable storage). Automatically detects **Mono** vs **IL2CPP** (`x64`/`x86`) cleanly without modifying original game files (includes 1-click **Clean Unhook**).
 - **14-Language UI & Translation Support:** Full native interface and real-time game translation (with automatic script-aware Windows font fallbacks for zero `□□□` boxes) across **English**, **Tiếng Việt**, **ไทย (Thai)**, **Bahasa Indonesia**, **Bahasa Melayu**, **Filipino (Tagalog)**, **မြန်မာ (Burmese)**, **ខ្មែរ (Khmer)**, **ລາວ (Lao)**, **한국어 (Korean)**, **Русский (Russian)**, **Português (Portuguese)**, **简体中文**, and **日本語**.
 - **9 Translation Engines:**
   - **Free (No API Key):** Google Translate, Bing/Edge Translate
@@ -56,7 +56,7 @@ npm run dist:exe       # Package standalone Windows .exe into release/
 - **Quét & chỉnh chỉ số nơi Cheat Engine hay bó tay:** tiền, chỉ số, HP/MP, mở khóa CG... — tác động trực tiếp vào dữ liệu gốc của Unity nên **game ăn ngay lập tức và lưu giữ được trong file Save**.
 
 ### Tính năng chính
-- **Kéo thả & tự nhận diện game Steam:** Kéo thả file `Game.exe` hoặc bấm **Quét game từ Steam Library** để tự tìm game Unity đã cài trên Steam (Valve) ở mọi ổ đĩa. Tự nhận diện **Mono** / **IL2CPP** (`x64`/`x86`) và cài plugin sạch không chạm file gốc (có nút **Gỡ Hook** 1 bấm).
+- **Kéo thả, Tự nhận diện Steam & Nhớ thư viện qua mọi bản cập nhật:** Kéo thả file `Game.exe`, bấm **Quét game từ Steam Library**, hoặc bấm **Tìm game đã từng Hook** để khôi phục ngay các game đã cài plugin chỉ với 1 bấm. Thư viện game, bản dịch, cài đặt, sao lưu và BepInEx được lưu cố định tại `%APPDATA%\UniTrans Studio\UniTransData` nên **cập nhật bản mới không bao giờ phải add lại game từ đầu** *(tạo file rỗng `portable.mode` cạnh file `.exe` nếu muốn lưu di động trên USB)*. Tự nhận diện **Mono** / **IL2CPP** (`x64`/`x86`) không chạm file gốc (có nút **Gỡ Hook** 1 bấm).
 - **Hỗ trợ 14 ngôn ngữ (Giao diện & Dịch game):** Chuyển đổi tức thì giữa **Tiếng Việt**, **English**, toàn bộ khu vực **Đông Nam Á (ASEAN)** (**Thái Lan, Indonesia, Malaysia, Philippines, Myanmar, Campuchia/Khmer, Lào**), cùng **Hàn Quốc, Nga, Bồ Đào Nha, Trung Quốc, Nhật Bản** — kèm tự động vá font hệ thống theo từng hệ chữ (không lỗi ô vuông `□□□`).
 - **9 nguồn dịch linh hoạt:**
   - **Miễn phí không cần key:** Google Translate, Bing/Edge Translate

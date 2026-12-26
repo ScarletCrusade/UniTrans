@@ -225,6 +225,7 @@ export const ko: Dict = {
   es3CopyKeyBtn: '복사',
 
   scanSteamBtn: 'Steam 라이브러리 스캔',
+  scanHookedBtn: '후킹된 게임 복구 스캔',
   steamPanelTitle: 'Valve Steam 라이브러리 Unity 게임 스캐너',
   steamScanning: 'Steam 라이브러리 폴더 스캔 중...',
   steamNotFound: 'Steam 설치 경로를 자동으로 찾지 못했습니다. "Steam 폴더 선택"을 눌러 steamapps가 있는 폴더를 지정하세요.',
@@ -247,6 +248,10 @@ export const ko: Dict = {
   aboutOfficialGithub: '공식 GitHub',
   aboutFreeTitle: '100% 무료 오픈소스',
   aboutScamWarning: '이 도구는 100% 무료입니다. 돈을 주고 구매하셨다면 사기(Scam)를 당하신 것입니다!',
+  aboutDataDirLabel: '영구 데이터 폴더 (업데이트 시 자동 유지)',
+  openDataDirBtn: '데이터 폴더 열기',
+  storagePersistentBadge: '업데이트 시 자동 유지',
+  storagePortableBadge: '포터블 모드 (portable.mode)',
 };
 
 export const ru: Dict = {
@@ -472,6 +477,7 @@ export const ru: Dict = {
   es3CopyKeyBtn: 'Копировать',
 
   scanSteamBtn: 'Сканировать Steam Library',
+  scanHookedBtn: 'Найти игры с хуком',
   steamPanelTitle: 'Сканер Unity-игр в библиотеке Valve Steam',
   steamScanning: 'Сканирование папок Steam Library...',
   steamNotFound: 'Steam не обнаружен автоматически. Нажмите «Выбрать папку Steam» и укажите папку с steamapps.',
@@ -494,6 +500,10 @@ export const ru: Dict = {
   aboutOfficialGithub: 'Официальный GitHub',
   aboutFreeTitle: '100% Бесплатно и Open-Source',
   aboutScamWarning: 'Этот инструмент полностью бесплатен. Если вы заплатили за него деньги — вас обманули (scam)!',
+  aboutDataDirLabel: 'Постоянная папка данных (сохраняется при обновлениях)',
+  openDataDirBtn: 'Открыть папку данных',
+  storagePersistentBadge: 'Сохраняется при обновлениях',
+  storagePortableBadge: 'Портативный режим (portable.mode)',
 };
 
 export const pt: Dict = {
@@ -719,6 +729,7 @@ export const pt: Dict = {
   es3CopyKeyBtn: 'Copiar',
 
   scanSteamBtn: 'Escanear Steam Library',
+  scanHookedBtn: 'Recuperar Jogos com Hook',
   steamPanelTitle: 'Scanner de Jogos Unity da Biblioteca Valve Steam',
   steamScanning: 'Escaneando pastas da Steam Library...',
   steamNotFound: 'Steam não detectado automaticamente. Clique em "Escolher Pasta Steam" e selecione a pasta que contém steamapps.',
@@ -741,4 +752,8 @@ export const pt: Dict = {
   aboutOfficialGithub: 'GitHub Oficial',
   aboutFreeTitle: '100% Gratuito e Código Aberto',
   aboutScamWarning: 'Esta ferramenta é 100% gratuita. Se você pagou por ela, você caiu em um golpe (scam)!',
+  aboutDataDirLabel: 'Pasta de Dados Persistente (Mantida entre atualizações)',
+  openDataDirBtn: 'Abrir Pasta de Dados',
+  storagePersistentBadge: 'Mantida entre atualizações',
+  storagePortableBadge: 'Modo Portátil (portable.mode)',
 };

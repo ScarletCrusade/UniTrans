@@ -11,10 +11,12 @@ const api = {
 
   // App Info & Safe External Links
   getAppInfo: () => ipcRenderer.invoke('app:info'),
+  openDataDir: () => ipcRenderer.invoke('app:open-data-dir'),
   openExternal: (url: string) => ipcRenderer.invoke('app:open-external', url),
 
   // Library & Detection
   listGames: () => ipcRenderer.invoke('games:list'),
+  scanHookedGames: (explicitDir?: string) => ipcRenderer.invoke('games:scan-hooked', explicitDir),
   scanSteamGames: (extraDirs?: string[]) => ipcRenderer.invoke('games:scan-steam', extraDirs),
   pickSteamDir: () => ipcRenderer.invoke('games:pick-steam-dir'),
   pickExe: () => ipcRenderer.invoke('games:pick-exe'),

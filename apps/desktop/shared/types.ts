@@ -90,6 +90,18 @@ export interface AppMetaInfo {
   version: string;
   author: string;
   repoUrl: string;
+  dataDir?: string;
+  storageMode?: 'persistent' | 'portable';
+}
+
+export interface HookedScanResult {
+  canceled: boolean;
+  rootDir: string;
+  foundCount: number;
+  addedCount: number;
+  alreadyCount: number;
+  addedNames: string[];
+  games: UnityGameProfile[];
 }
 
 export interface ProviderConfig {

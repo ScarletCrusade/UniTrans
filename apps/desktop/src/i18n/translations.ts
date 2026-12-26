@@ -250,6 +250,7 @@ const vi = {
 
   // Steam Library Scanner
   scanSteamBtn: 'Quét game từ Steam Library',
+  scanHookedBtn: 'Tìm game đã từng Hook',
   steamPanelTitle: 'Quét game Unity từ thư viện Steam (Valve)',
   steamScanning: 'Đang quét các thư mục Steam Library...',
   steamNotFound: 'Không tự động tìm thấy thư mục cài đặt Steam trên máy. Hãy bấm "Chọn thư mục Steam" và trỏ tới thư mục Steam hoặc SteamLibrary (có chứa thư mục steamapps).',
@@ -273,6 +274,10 @@ const vi = {
   aboutOfficialGithub: 'Trang GitHub chính thức',
   aboutFreeTitle: 'Phần mềm hoàn toàn miễn phí',
   aboutScamWarning: 'Đây là công cụ hoàn toàn miễn phí. Nếu bạn phải trả tiền để mua tool này, bạn đã bị lừa đảo (scam)!',
+  aboutDataDirLabel: 'Thư mục dữ liệu (Lưu cố định qua các bản cập nhật)',
+  openDataDirBtn: 'Mở thư mục dữ liệu',
+  storagePersistentBadge: 'Tự động lưu qua mọi bản cập nhật',
+  storagePortableBadge: 'Chế độ Portable (portable.mode)',
 };
 
 export type I18nKey = keyof typeof vi;
@@ -502,6 +507,7 @@ const en: Dict = {
 
   // Steam Library Scanner
   scanSteamBtn: 'Scan Steam Library',
+  scanHookedBtn: 'Recover Hooked Games',
   steamPanelTitle: 'Valve Steam Library Unity Game Scanner',
   steamScanning: 'Scanning Valve Steam Library folders...',
   steamNotFound: 'Could not auto-detect your Steam installation. Click "Browse Steam Folder" and select your Steam or SteamLibrary directory (containing steamapps).',
@@ -525,6 +531,10 @@ const en: Dict = {
   aboutOfficialGithub: 'Official GitHub',
   aboutFreeTitle: '100% Free & Open-Source',
   aboutScamWarning: 'This tool is completely free. If you paid money for this tool, you have been scammed!',
+  aboutDataDirLabel: 'Persistent Data Folder (Kept across updates)',
+  openDataDirBtn: 'Open Data Folder',
+  storagePersistentBadge: 'Persists across updates',
+  storagePortableBadge: 'Portable Mode (portable.mode)',
 };
 
 const zh: Dict = {
@@ -751,6 +761,7 @@ const zh: Dict = {
 
   // Steam Library Scanner
   scanSteamBtn: '扫描 Steam 游戏库',
+  scanHookedBtn: '找回已挂钩的游戏',
   steamPanelTitle: 'Valve Steam 游戏库 Unity 游戏扫描器',
   steamScanning: '正在扫描 Steam 游戏库目录...',
   steamNotFound: '未能自动找到 Steam 安装目录。请点击「选择 Steam 目录」并选择包含 steamapps 的 Steam 或 SteamLibrary 文件夹。',
@@ -774,6 +785,10 @@ const zh: Dict = {
   aboutOfficialGithub: '官方 GitHub 仓库',
   aboutFreeTitle: '完全免费开源软件',
   aboutScamWarning: '本工具完全免费。如果您是花钱购买的，说明您被骗了（Scam）！',
+  aboutDataDirLabel: '持久数据目录（更新版本后自动保留）',
+  openDataDirBtn: '打开数据目录',
+  storagePersistentBadge: '跨版本自动保留',
+  storagePortableBadge: '便携模式 (portable.mode)',
 };
 
 const ja: Dict = {
@@ -1000,6 +1015,7 @@ const ja: Dict = {
 
   // Steam Library Scanner
   scanSteamBtn: 'Steam ライブラリをスキャン',
+  scanHookedBtn: 'フック済みゲームを再検出',
   steamPanelTitle: 'Valve Steam ライブラリ Unity ゲーム検出',
   steamScanning: 'Steam ライブラリフォルダをスキャン中...',
   steamNotFound: 'Steam のインストール先を自動検出できませんでした。「Steam フォルダを選択」から steamapps を含むフォルダを指定してください。',
@@ -1023,6 +1039,10 @@ const ja: Dict = {
   aboutOfficialGithub: '公式 GitHub',
   aboutFreeTitle: '完全無料・オープンソース',
   aboutScamWarning: 'このツールは完全無料です。お金を払って購入した場合は詐欺（Scam）に遭っています！',
+  aboutDataDirLabel: '永続データフォルダ（更新しても自動保持）',
+  openDataDirBtn: 'データフォルダを開く',
+  storagePersistentBadge: 'アップデート後も自動保持',
+  storagePortableBadge: 'ポータブルモード (portable.mode)',
 };
 
 export const DICTIONARIES: Record<UiLanguage, Dict> = {
