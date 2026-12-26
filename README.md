@@ -28,7 +28,7 @@
   - Instant search by variable name or 1-click presets (*Money*, *Stats*, *Affection/Lust*, *Flags/CG*, *Items*)
   - Value-change scanner (*First Scan / Next Scan*) immune to memory shifts and encrypted values (`ObscuredInt` / `ReactiveProperty`)
   - Value Lock (**Freeze**), direct **Save File Editor** (JSON / Easy Save 3 / XML with auto-backup), and **PlayerPrefs** editor
-- **Universal Unity Unmosaic & Uncensor Patch Manager (`Alt + M`):** 1-click **Install / Restore Unmosaic** for Mono & IL2CPP (hides runtime mosaic overlays, zeroes mosaic shader parameters, disables camera mosaic scripts & flips censor flags — persists even without UniTrans open) plus a built-in **External Uncensor Patch Installer** (`.zip` / folder / `.dll` / `.assets`) with automatic original-file backup and 1-click **Restore Original**.
+- **Universal Unity Unmosaic (`Alt + M`):** 1-click **Install / Restore Unmosaic** for Mono & IL2CPP (hides runtime mosaic overlays, zeroes mosaic shader parameters, disables camera mosaic scripts & flips censor flags — persists even without UniTrans open without modifying original game files).
 - **In-Game Shortcuts:** `F8` Quick HUD • `Alt + T` Toggle translation • `Alt + M` Toggle Unmosaic • `Alt + R` Rescan screen UI
 
 ### Quick Start (No Setup Needed)
@@ -67,7 +67,7 @@ npm run dist:exe       # Package standalone Windows .exe into release/
   - Tìm nhanh theo tên biến hoặc nút gợi ý sẵn (*Tiền*, *Chỉ số*, *Hảo cảm/Lust*, *Flag/CG*, *Vật phẩm*)
   - Quét đổi giá trị (*First / Next Scan*) hỗ trợ cả chỉ số mã hóa (`ObscuredInt` / `ReactiveProperty`) và tự phân biệt dữ liệu lưu được (`SAVEABLE DATA`) với hiển thị UI
   - Khóa giá trị (**Freeze**), sửa trực tiếp **File Save** (tự động sao lưu trước khi sửa) và **PlayerPrefs**
-- **Cài / Khôi phục Unmosaic & Quản lý Patch Uncensor (`Alt + M`):** Nút **Cài Unmosaic / Khôi phục** 1 bấm cho cả Mono & IL2CPP (tự chạy ngầm vĩnh viễn không cần mở app), kèm **Trình Cài Patch Uncensor ngoài** (`.zip` / thư mục / `.dll` / `.assets`) tự sao lưu mọi file gốc bị ghi đè và hỗ trợ 1 bấm **Khôi phục nguyên gốc 100%**.
+- **Cài / Khôi phục Unmosaic (`Alt + M`):** Nút **Cài Unmosaic / Khôi phục** 1 bấm cho cả Mono & IL2CPP (tự chạy ngầm vĩnh viễn không cần mở app, không sửa file gốc của game và hoàn tác bất kỳ lúc nào).
 - **Phím tắt trong game:** `F8` mở bảng điều khiển nổi • `Alt + T` bật/tắt dịch • `Alt + M` bật/tắt Gỡ Mosaic • `Alt + R` quét lại UI màn hình
 
 ### Cách dùng nhanh (Không cần cài môi trường)

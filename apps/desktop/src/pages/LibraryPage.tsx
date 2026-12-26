@@ -18,8 +18,6 @@ import {
   ExternalLink,
   Eye,
   RotateCcw,
-  PackagePlus,
-  FolderPlus,
 } from 'lucide-react';
 import {
   ConnectedGameStatus,
@@ -296,29 +294,6 @@ export const LibraryPage: React.FC<Props> = ({
       onNotify(`Restored original mosaic state for "${game.name}".`, 'info');
     } catch (err: any) {
       onNotify(err?.message || 'Failed to restore Unmosaic.', 'error');
-    } finally {
-      setBusyGameId(null);
-    }
-  };
-
-  const handleInstallPatch = async (game: UnityGameProfile, mode: 'file' | 'folder') => {
-    const picked =
-      mode === 'file'
-        ? await window.unitrans.pickUncensorPatchFile(game.id)
-        : await window.unitrans.pickUncensorPatchFolder(game.id);
-    if (!picked) return;
-
-    setBusyGameId(game.id);
-    try {
-      const res = await window.unitrans.installUncensorPatch(game.id, picked);
-      setPatchMap((prev) => ({ ...prev, [game.id]: res.patches || [] }));
-      const s: UncensorPatchSummary = res.summary;
-      onNotify(
-        `Installed patch "${s.patchName}" (${s.totalFiles} files: ${s.overwrittenCount} original files safely backed up, ${s.addedCount} added).`,
-        'success'
-      );
-    } catch (err: any) {
-      onNotify(err?.message || 'Failed to install uncensor patch.', 'error');
     } finally {
       setBusyGameId(null);
     }
@@ -706,29 +681,9 @@ export const LibraryPage: React.FC<Props> = ({
                           </button>
                         )}
 
-                        <span className="h-4 w-px bg-slate-700/80 mx-0.5" />
-
-                        <button
-                          disabled={isBusy}
-                          onClick={() => handleInstallPatch(game, 'file')}
-                          title={t('patchBackupTooltip')}
-                          className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-500/15 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25 transition"
-                        >
-                          <PackagePlus className="h-3.5 w-3.5 text-violet-300" />
-                          {t('installPatchFileBtn')}
-                        </button>
-                        <button
-                          disabled={isBusy}
-                          onClick={() => handleInstallPatch(game, 'folder')}
-                          title={`${t('installPatchFolderBtn')} — ${t('patchBackupTooltip')}`}
-                          className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/10 px-2 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/20 transition"
-                        >
-                          <FolderPlus className="h-3.5 w-3.5 text-violet-300" />
-                          {t('installPatchFolderBtn')}
-                        </button>
-
                         {installedPatches.length > 0 && (
                           <>
+                            <span className="h-4 w-px bg-slate-700/80 mx-0.5" />
                             <span
                               title={installedPatches.map((p) => `${p.patchName} (${p.totalFiles} files)`).join('\n')}
                               className="inline-flex items-center gap-1 rounded-md border border-violet-400/40 bg-violet-500/20 px-2 py-0.5 text-[11px] font-semibold text-violet-200"
