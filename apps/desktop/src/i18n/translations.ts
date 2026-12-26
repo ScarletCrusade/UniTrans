@@ -28,6 +28,7 @@ const vi = {
   navLibrary: 'Thư viện Game',
   navTranslator: 'Dịch Game & UI',
   navStats: 'Quét & Sửa Chỉ Số',
+  navPatcher: 'Vá Hàm & Speedhack',
   navSaves: 'File Save & Prefs',
   navSettings: 'Bộ Máy Dịch & AI',
   ipcConnected: 'IPC ĐÃ KẾT NỐI',
@@ -281,6 +282,17 @@ const vi = {
   openDataDirBtn: 'Mở thư mục dữ liệu',
   storagePersistentBadge: 'Tự động lưu qua mọi bản cập nhật',
   storagePortableBadge: 'Chế độ Portable (portable.mode)',
+
+  // Harmony Method Patcher & Speedhack
+  patchBannerTitle: 'Trình Vá Hàm Assembly-CSharp / IL2CPP (Harmony) & Speedhack',
+  patchBannerDesc: 'Vá trực tiếp hành vi hàm C# trong RAM cho cả Unity Mono & IL2CPP (Bất tử, Chi tiêu miễn phí, Mở khóa CG, Nhân ×10 tiền/EXP, Tua tốc độ) — không chạm file gốc, tự lưu theo từng game và gỡ bất kỳ lúc nào.',
+  patchSpeedTitle: 'Tua tốc độ game (Time.timeScale — Hoạt động trên mọi game Unity)',
+  patchActiveTitle: 'Các hàm đang vá',
+  patchClearAllBtn: 'Gỡ tất cả (Khôi phục gốc)',
+  patchSearchPlaceholder: 'Tìm tên hàm hoặc Class (VD: GainMoney, TakeDamage, Spend, IsUnlocked, Debug...)',
+  patchScanBtn: 'Quét hàm C#',
+  patchApplyBtn: 'Vá hàm',
+  patchRemoveBtn: 'Gỡ vá',
 };
 
 export type I18nKey = keyof typeof vi;
@@ -293,6 +305,7 @@ const en: Dict = {
   navLibrary: 'Game Library',
   navTranslator: 'Translator & UI',
   navStats: 'Stat & Memory Editor',
+  navPatcher: 'Method Patcher & Speed',
   navSaves: 'Save Files & Prefs',
   navSettings: 'Translation & AI',
   ipcConnected: 'IPC CONNECTED',
@@ -541,6 +554,17 @@ const en: Dict = {
   openDataDirBtn: 'Open Data Folder',
   storagePersistentBadge: 'Persists across updates',
   storagePortableBadge: 'Portable Mode (portable.mode)',
+
+  // Harmony Method Patcher & Speedhack
+  patchBannerTitle: 'Assembly-CSharp / IL2CPP Harmony Method Patcher & Speedhack',
+  patchBannerDesc: 'Patch live C# game methods in RAM across both Unity Mono & IL2CPP (God Mode, Free Spend, Unlock CG, ×10 Money/EXP, Speedhack) — zero edits to original game files, saved per game and 100% reversible anytime.',
+  patchSpeedTitle: 'Universal Game Speedhack (Time.timeScale)',
+  patchActiveTitle: 'Active Harmony Patches',
+  patchClearAllBtn: 'Unpatch All (Restore Original)',
+  patchSearchPlaceholder: 'Search method or class name (e.g. GainMoney, TakeDamage, Spend, IsUnlocked, Debug...)',
+  patchScanBtn: 'Scan C# Methods',
+  patchApplyBtn: 'Patch',
+  patchRemoveBtn: 'Unpatch',
 };
 
 const zh: Dict = {
@@ -550,6 +574,7 @@ const zh: Dict = {
   navLibrary: '游戏库',
   navTranslator: '实时翻译与词典',
   navStats: '属性与内存修改',
+  navPatcher: '方法修补与变速',
   navSaves: '存档与 PlayerPrefs',
   navSettings: '翻译引擎与设置',
   ipcConnected: 'IPC 已连接',
@@ -798,6 +823,17 @@ const zh: Dict = {
   openDataDirBtn: '打开数据目录',
   storagePersistentBadge: '跨版本自动保留',
   storagePortableBadge: '便携模式 (portable.mode)',
+
+  // Harmony Method Patcher & Speedhack
+  patchBannerTitle: 'Assembly-CSharp / IL2CPP Harmony 方法修补器 & 游戏变速',
+  patchBannerDesc: '在内存中实时修补 Mono 与 IL2CPP 游戏方法（无敌、免费消费、全 CG 解锁、金钱/经验倍率、游戏变速）— 绝不修改原版游戏文件，按游戏自动保存并随时一键还原。',
+  patchSpeedTitle: '通用游戏变速 (Time.timeScale)',
+  patchActiveTitle: '已生效的方法修补',
+  patchClearAllBtn: '全部卸载 (恢复原版)',
+  patchSearchPlaceholder: '搜索方法名或类名 (如 GainMoney, TakeDamage, Spend, IsUnlocked, Debug...)',
+  patchScanBtn: '扫描 C# 方法',
+  patchApplyBtn: '应用修补',
+  patchRemoveBtn: '移除',
 };
 
 const ja: Dict = {
@@ -807,6 +843,7 @@ const ja: Dict = {
   navLibrary: 'ゲームライブラリ',
   navTranslator: '翻訳 & UI 辞書',
   navStats: 'ステータス・変数編集',
+  navPatcher: 'メソッド改変・倍速',
   navSaves: 'セーブ & PlayerPrefs',
   navSettings: '翻訳エンジン設定',
   ipcConnected: 'IPC 接続中',
@@ -1055,6 +1092,17 @@ const ja: Dict = {
   openDataDirBtn: 'データフォルダを開く',
   storagePersistentBadge: 'アップデート後も自動保持',
   storagePortableBadge: 'ポータブルモード (portable.mode)',
+
+  // Harmony Method Patcher & Speedhack
+  patchBannerTitle: 'Assembly-CSharp / IL2CPP Harmony メソッドパッチャー & 倍速機能',
+  patchBannerDesc: 'Unity Mono / IL2CPP の C# メソッドをメモリ上で直接フック（無敵・消費ゼロ・CG 解放・獲得倍率・ゲーム倍速）— 元ファイルは無改変、ゲーム別に自動保存し、いつでもワンクリックで復元できます。',
+  patchSpeedTitle: '汎用ゲーム倍速 (Time.timeScale)',
+  patchActiveTitle: '適用中のパッチ',
+  patchClearAllBtn: 'すべて解除 (元に戻す)',
+  patchSearchPlaceholder: 'メソッド名またはクラス名を検索 (例: GainMoney, TakeDamage, Spend, IsUnlocked...)',
+  patchScanBtn: 'C# メソッド検索',
+  patchApplyBtn: '適用',
+  patchRemoveBtn: '解除',
 };
 
 export const DICTIONARIES: Record<UiLanguage, Dict> = {

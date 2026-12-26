@@ -5,6 +5,7 @@ import {
   AppSettings,
   Es3KeyRecord,
   GlossaryRule,
+  HarmonyPatchRuleRecord,
   TranslationEntry,
   UnityGameProfile,
 } from '../../shared/types';
@@ -247,5 +248,22 @@ export class ProfileStore {
     const file = path.join(this.getGameProfileDir(gameId), 'es3_keys.json');
     fs.writeFileSync(file, JSON.stringify(trimmed, null, 2), 'utf-8');
     return trimmed;
+  }
+
+  // --- Saved Harmony Method Patch Rules per game (auto-reapplied on connect) ---
+  public getHarmonyPatches(gameId: string): HarmonyPatchRuleRecord[] {
+    const file = path.join(this.getGameProfileDir(gameId), 'harmony_patches.json');
+    if (!fs.existsSync(file)) return [];
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public saveHarmonyPatches(gameId: string, rules: HarmonyPatchRuleRecord[]): void {
+    const file = path.join(this.getGameProfileDir(gameId), 'harmony_patches.json');
+    fs.writeFileSync(file, JSON.stringify(rules, null, 2), 'utf-8');
   }
 }

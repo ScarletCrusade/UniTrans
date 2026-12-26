@@ -9,6 +9,7 @@ export const th: Dict = {
   navLibrary: 'คลังเกม',
   navTranslator: 'แปลเกม & UI',
   navStats: 'สแกน & แก้ค่าพลัง',
+  navPatcher: 'แพตช์ฟังก์ชัน & เร่งความเร็ว',
   navSaves: 'ไฟล์เซฟ & Prefs',
   navSettings: 'ตัวแปลภาษา & AI',
   ipcConnected: 'เชื่อมต่อ IPC แล้ว',
@@ -255,6 +256,16 @@ export const th: Dict = {
   openDataDirBtn: 'เปิดโฟลเดอร์ข้อมูล',
   storagePersistentBadge: 'บันทึกถาวรข้ามเวอร์ชัน',
   storagePortableBadge: 'โหมดพกพา (portable.mode)',
+
+  patchBannerTitle: 'ตัวแพตช์ฟังก์ชัน Assembly-CSharp / IL2CPP (Harmony) & Speedhack',
+  patchBannerDesc: 'ปรับแก้พฤติกรรมฟังก์ชัน C# สดใน RAM สำหรับทั้ง Mono & IL2CPP (อมตะ, ซื้อฟรี, ปลดล็อก CG, คูณเงิน/EXP, เร่งความเร็ว) — ไม่แก้ไฟล์เกมต้นฉบับ บันทึกแยกตามเกมและถอดออกได้ทุกเมื่อ',
+  patchSpeedTitle: 'ปรับความเร็วเกม (Time.timeScale — ใช้ได้กับเกม Unity เกือบทั้งหมด)',
+  patchActiveTitle: 'ฟังก์ชันที่แพตช์อยู่',
+  patchClearAllBtn: 'ยกเลิกทั้งหมด (คืนค่าเดิม)',
+  patchSearchPlaceholder: 'ค้นหาชื่อฟังก์ชันหรือ Class (เช่น GainMoney, TakeDamage, Spend, IsUnlocked...)',
+  patchScanBtn: 'สแกนฟังก์ชัน C#',
+  patchApplyBtn: 'แพตช์',
+  patchRemoveBtn: 'ยกเลิก',
 };
 
 export const id: Dict = {
@@ -264,6 +275,7 @@ export const id: Dict = {
   navLibrary: 'Pustaka Game',
   navTranslator: 'Terjemahan & UI',
   navStats: 'Editor Stat & Memori',
+  navPatcher: 'Patch Metode & Kecepatan',
   navSaves: 'File Save & Prefs',
   navSettings: 'Mesin Terjemahan & AI',
   ipcConnected: 'IPC TERHUBUNG',
@@ -510,6 +522,16 @@ export const id: Dict = {
   openDataDirBtn: 'Buka Folder Data',
   storagePersistentBadge: 'Tersimpan antar pembaruan',
   storagePortableBadge: 'Mode Portabel (portable.mode)',
+
+  patchBannerTitle: 'Patcher Metode Assembly-CSharp / IL2CPP (Harmony) & Speedhack',
+  patchBannerDesc: 'Patch langsung metode C# di RAM untuk Unity Mono & IL2CPP (God Mode, Belanja Gratis, Buka CG, Pengali Uang/EXP, Speedhack) — tanpa mengubah file asli, tersimpan per game dan mudah dikembalikan.',
+  patchSpeedTitle: 'Speedhack Kecepatan Game Universal (Time.timeScale)',
+  patchActiveTitle: 'Patch Harmony Aktif',
+  patchClearAllBtn: 'Hapus Semua (Pulihkan Asli)',
+  patchSearchPlaceholder: 'Cari nama metode atau class (mis. GainMoney, TakeDamage, Spend, IsUnlocked...)',
+  patchScanBtn: 'Pindai Metode C#',
+  patchApplyBtn: 'Patch',
+  patchRemoveBtn: 'Hapus',
 };
 
 export const ms: Dict = {
@@ -519,6 +541,7 @@ export const ms: Dict = {
   navLibrary: 'Pustaka Permainan',
   navTranslator: 'Terjemahan & UI',
   navStats: 'Editor Stat & Memori',
+  navPatcher: 'Tampal Kaedah & Kelajuan',
   navSaves: 'Fail Simpanan & Prefs',
   navSettings: 'Enjin Terjemahan & AI',
   ipcConnected: 'IPC DISAMBUNG',
@@ -765,6 +788,16 @@ export const ms: Dict = {
   openDataDirBtn: 'Buka Folder Data',
   storagePersistentBadge: 'Kekal merentasi kemas kini',
   storagePortableBadge: 'Mod Mudah Alih (portable.mode)',
+
+  patchBannerTitle: 'Penampal Kaedah Assembly-CSharp / IL2CPP (Harmony) & Speedhack',
+  patchBannerDesc: 'Tampal kaedah C# secara langsung dalam RAM untuk Unity Mono & IL2CPP (Kebal, Percuma, Buka CG, Ganda Wang/EXP, Lajukan Permainan) — tanpa mengubah fail asal dan boleh dipulih bila-bila masa.',
+  patchSpeedTitle: 'Speedhack Kelajuan Permainan (Time.timeScale)',
+  patchActiveTitle: 'Tampalan Harmony Aktif',
+  patchClearAllBtn: 'Buang Semua (Pulih Asal)',
+  patchSearchPlaceholder: 'Cari nama kaedah atau kelas (cth. GainMoney, TakeDamage, Spend, IsUnlocked...)',
+  patchScanBtn: 'Imbas Kaedah C#',
+  patchApplyBtn: 'Tampal',
+  patchRemoveBtn: 'Buang',
 };
 
 export const tl: Dict = {
@@ -774,6 +807,7 @@ export const tl: Dict = {
   navLibrary: 'Library ng Laro',
   navTranslator: 'Salin & UI',
   navStats: 'Editor ng Stat & Memory',
+  navPatcher: 'Method Patcher & Bilis',
   navSaves: 'Save Files & Prefs',
   navSettings: 'Translator & AI',
   ipcConnected: 'KONEKTADO ANG IPC',
@@ -1020,4 +1054,14 @@ export const tl: Dict = {
   openDataDirBtn: 'Buksan ang Folder ng Data',
   storagePersistentBadge: 'Nananatili sa mga update',
   storagePortableBadge: 'Portable Mode (portable.mode)',
+
+  patchBannerTitle: 'Assembly-CSharp / IL2CPP Harmony Method Patcher & Speedhack',
+  patchBannerDesc: 'Direktang i-patch ang C# methods sa RAM para sa Unity Mono & IL2CPP (God Mode, Free Spend, Unlock CG, ×10 Pera/EXP, Speedhack) — hindi ginagalaw ang orihinal na file at madaling ibalik anumang oras.',
+  patchSpeedTitle: 'Universal Game Speedhack (Time.timeScale)',
+  patchActiveTitle: 'Aktibong Harmony Patches',
+  patchClearAllBtn: 'Alisin Lahat (Ibalik sa Orihinal)',
+  patchSearchPlaceholder: 'Maghanap ng method o class (hal. GainMoney, TakeDamage, Spend, IsUnlocked...)',
+  patchScanBtn: 'I-scan ang C# Methods',
+  patchApplyBtn: 'I-patch',
+  patchRemoveBtn: 'Alisin',
 };

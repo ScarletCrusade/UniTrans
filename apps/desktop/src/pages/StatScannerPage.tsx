@@ -322,7 +322,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
 
         {modeTab === 'semantic' ? (
           <div className="space-y-3">
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {PRESETS.map((p) => {
                 const Icon = p.icon;
                 const active = activePreset === p.id;
@@ -330,7 +330,7 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                   <button
                     key={p.id}
                     disabled={!isConnected || loading}
-                    onClick={() => runSemanticSearch(active ? '' : p.id)}
+                    onClick={() => runSemanticSearch(p.id)}
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
                       active
                         ? 'border-accent-400 bg-accent-500/25 text-white'
@@ -342,6 +342,16 @@ export const StatScannerPage: React.FC<Props> = ({ gameId, liveStatus, onNotify 
                   </button>
                 );
               })}
+              {activePreset && (
+                <button
+                  disabled={loading}
+                  onClick={() => setActivePreset('')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-surface-900/80 px-2 py-1.5 text-xs text-slate-400 hover:text-white transition"
+                  title={t('cancelBtn')}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
 
             <div className="flex gap-2">

@@ -195,6 +195,51 @@ export interface ConnectedGameStatus {
   translationEnabled: boolean;
   unmosaicEnabled?: boolean;
   unmosaicCount?: number;
+  activePatchCount?: number;
+  timeScale?: number;
+}
+
+export type HarmonyPatchAction =
+  | 'skip'
+  | 'return_true'
+  | 'return_false'
+  | 'return_const'
+  | 'multiply_arg0'
+  | 'multiply_result';
+
+export interface HarmonyPatchRuleRecord {
+  methodKey: string;
+  assemblyName: string;
+  typeName: string;
+  methodName: string;
+  returnType: string;
+  paramSignature: string;
+  action: HarmonyPatchAction;
+  numericValue: number;
+  onlyPositive: boolean;
+  hitCount?: number;
+}
+
+export interface MethodCatalogItem {
+  methodKey: string;
+  assemblyName: string;
+  typeName: string;
+  shortTypeName: string;
+  methodName: string;
+  returnType: string;
+  paramSignature: string;
+  isStatic: boolean;
+  suggestedAction: HarmonyPatchAction;
+  suggestedValue: number;
+  supportedActions: HarmonyPatchAction[];
+  activePatch?: HarmonyPatchRuleRecord | null;
+}
+
+export interface MethodSearchResponse {
+  methods: MethodCatalogItem[];
+  activePatches: HarmonyPatchRuleRecord[];
+  timeScale: number;
+  elapsedMs: number;
 }
 
 export interface SaveFileInfo {

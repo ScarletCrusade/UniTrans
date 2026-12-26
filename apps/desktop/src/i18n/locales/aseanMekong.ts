@@ -9,6 +9,7 @@ export const my: Dict = {
   navLibrary: 'ဂိမ်းစာကြည့်တိုက်',
   navTranslator: 'ဘာသာပြန် & UI',
   navStats: 'Stat & Memory ပြင်ဆင်ရန်',
+  navPatcher: 'Method Patch & အမြန်နှုန်း',
   navSaves: 'Save ဖိုင် & Prefs',
   navSettings: 'ဘာသာပြန်စက် & AI',
   ipcConnected: 'IPC ချိတ်ဆက်ပြီး',
@@ -255,6 +256,16 @@ export const my: Dict = {
   openDataDirBtn: 'ဒေတာဖိုဒါဖွင့်ရန်',
   storagePersistentBadge: 'အပ်ဒိတ်တိုင်း သိမ်းဆည်းထားသည်',
   storagePortableBadge: 'Portable မုဒ် (portable.mode)',
+
+  patchBannerTitle: 'Assembly-CSharp / IL2CPP Harmony Method Patcher & Speedhack',
+  patchBannerDesc: 'Unity Mono နှင့် IL2CPP နှစ်မျိုးလုံးအတွက် C# ဖန်ရှင်များကို RAM တွင် တိုက်ရိုက်ပြင်ဆင်နိုင်သည် (God Mode, Free Spend, Unlock CG, ×10 ငွေ/EXP, Speedhack) — မူရင်းဖိုင်မထိခိုက်ဘဲ အချိန်မရွေး ပြန်ဖျက်နိုင်သည်။',
+  patchSpeedTitle: 'ဂိမ်းအမြန်နှုန်းထိန်းချုပ်မှု (Time.timeScale)',
+  patchActiveTitle: 'လက်ရှိ Patch များ',
+  patchClearAllBtn: 'အားလုံးဖယ်ရှားရန်',
+  patchSearchPlaceholder: 'Method သို့မဟုတ် Class အမည်ရှာရန် (GainMoney, TakeDamage, Spend, IsUnlocked...)',
+  patchScanBtn: 'C# Methods ရှာရန်',
+  patchApplyBtn: 'Patch လုပ်ရန်',
+  patchRemoveBtn: 'ဖယ်ရှား',
 };
 
 export const km: Dict = {
@@ -264,6 +275,7 @@ export const km: Dict = {
   navLibrary: 'បណ្ណាល័យហ្គេម',
   navTranslator: 'បកប្រែ & UI',
   navStats: 'កែប្រែ Stat & Memory',
+  navPatcher: 'កែ Method & ល្បឿនហ្គេម',
   navSaves: 'ឯកសារ Save & Prefs',
   navSettings: 'ម៉ាស៊ីនបកប្រែ & AI',
   ipcConnected: 'បានភ្ជាប់ IPC',
@@ -510,6 +522,16 @@ export const km: Dict = {
   openDataDirBtn: 'បើកថតទិន្នន័យ',
   storagePersistentBadge: 'រក្សាទុកឆ្លងកាត់ការអាប់ដេត',
   storagePortableBadge: 'របៀប Portable (portable.mode)',
+
+  patchBannerTitle: 'កម្មវិធីកែ Method Assembly-CSharp / IL2CPP (Harmony) & Speedhack',
+  patchBannerDesc: 'កែប្រែមុខងារ C# ផ្ទាល់ក្នុង RAM សម្រាប់ទាំង Unity Mono និង IL2CPP (មិនឈឺ, ទិញឥតគិតថ្លៃ, បើក CG, គុណប្រាក់/EXP, បង្កើនល្បឿន) — មិនប៉ះពាល់ឯកសារដើម និងអាចដកវិញបានគ្រប់ពេល។',
+  patchSpeedTitle: 'បង្កើនល្បឿនហ្គេមសកល (Time.timeScale)',
+  patchActiveTitle: 'Patch ដែលកំពុងដំណើរការ',
+  patchClearAllBtn: 'ដកចេញទាំងអស់',
+  patchSearchPlaceholder: 'ស្វែងរកឈ្មោះ Method ឬ Class (ឧ. GainMoney, TakeDamage, Spend, IsUnlocked...)',
+  patchScanBtn: 'ស្កេន C# Methods',
+  patchApplyBtn: 'អនុវត្ត Patch',
+  patchRemoveBtn: 'ដកចេញ',
 };
 
 export const lo: Dict = {
@@ -519,6 +541,7 @@ export const lo: Dict = {
   navLibrary: 'ຄັງເກມ',
   navTranslator: 'ແປພາສາ & UI',
   navStats: 'ແກ້ໄຂ Stat & Memory',
+  navPatcher: 'ແກ້ Method & ຄວາມໄວເກມ',
   navSaves: 'ໄຟລ໌ Save & Prefs',
   navSettings: 'ເຄື່ອງມືແປ & AI',
   ipcConnected: 'ເຊື່ອມຕໍ່ IPC ແລ້ວ',
@@ -765,4 +788,14 @@ export const lo: Dict = {
   openDataDirBtn: 'ເປີດໂຟນເດີຂໍ້ມູນ',
   storagePersistentBadge: 'ເກັບໄວ້ຂ້າມທຸກການອັບເດດ',
   storagePortableBadge: 'ໂໝດ Portable (portable.mode)',
+
+  patchBannerTitle: 'ຕົວແກ້ໄຂ Method Assembly-CSharp / IL2CPP (Harmony) & Speedhack',
+  patchBannerDesc: 'ແກ້ໄຂການທຳງານຂອງ Method C# ສົດໃນ RAM ທັງ Unity Mono ແລະ IL2CPP (ອຳມະຕະ, ຊື້ຟຣີ, ປົດລັອກ CG, ຄູນເງິນ/EXP, ເລັ່ງຄວາມໄວ) — ບໍ່ແກ້ໄຟລ໌ຕົ້ນສະບັບ ແລະ ຍົກເລີກໄດ້ທຸກເວລາ.',
+  patchSpeedTitle: 'ປັບຄວາມໄວເກມທົ່ວໄປ (Time.timeScale)',
+  patchActiveTitle: 'Patch ທີ່ກຳລັງໃຊ້ງານ',
+  patchClearAllBtn: 'ຍົກເລີກທັງໝົດ',
+  patchSearchPlaceholder: 'ຄົ້ນຫາຊື່ Method ຫຼື Class (ເຊັ່ນ GainMoney, TakeDamage, Spend, IsUnlocked...)',
+  patchScanBtn: 'ສະແກນ C# Methods',
+  patchApplyBtn: 'ໃຊ້ Patch',
+  patchRemoveBtn: 'ຍົກເລີກ',
 };

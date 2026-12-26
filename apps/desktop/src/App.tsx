@@ -3,6 +3,7 @@ import {
   Gamepad2,
   Languages,
   Sliders,
+  Code2,
   HardDrive,
   Settings,
   Terminal,
@@ -25,10 +26,11 @@ import { DICTIONARIES, I18nContext, I18nKey, UI_LANGUAGE_OPTIONS } from './i18n/
 import { LibraryPage } from './pages/LibraryPage';
 import { TranslatorPage } from './pages/TranslatorPage';
 import { StatScannerPage } from './pages/StatScannerPage';
+import { MethodPatcherPage } from './pages/MethodPatcherPage';
 import { SaveEditorPage } from './pages/SaveEditorPage';
 import { SettingsPage } from './pages/SettingsPage';
 
-type NavTab = 'library' | 'translator' | 'stats' | 'saves' | 'settings';
+type NavTab = 'library' | 'translator' | 'stats' | 'patcher' | 'saves' | 'settings';
 
 function detectDefaultUiLang(): UiLanguage {
   const nav = (navigator.language || 'en').toLowerCase();
@@ -55,7 +57,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [uiLang, setUiLang] = useState<UiLanguage>(detectDefaultUiLang);
   const [appInfo, setAppInfo] = useState<AppMetaInfo>({
-    version: '1.9.0',
+    version: '2.0.0',
     author: 'ScarletCrusade',
     repoUrl: 'https://github.com/ScarletCrusade/UniTrans',
   });
@@ -152,6 +154,7 @@ export default function App() {
     { id: 'library', label: t('navLibrary'), icon: Gamepad2, badge: games.length ? String(games.length) : undefined },
     { id: 'translator', label: t('navTranslator'), icon: Languages, badge: liveStatus ? String(liveStatus.cachedCount) : undefined },
     { id: 'stats', label: t('navStats'), icon: Sliders, badge: liveStatus?.frozenCount ? `🔒${liveStatus.frozenCount}` : undefined },
+    { id: 'patcher', label: t('navPatcher'), icon: Code2, badge: liveStatus?.activePatchCount ? `⚡${liveStatus.activePatchCount}` : undefined },
     { id: 'saves', label: t('navSaves'), icon: HardDrive },
     { id: 'settings', label: t('navSettings'), icon: Settings },
   ];
@@ -352,6 +355,14 @@ export default function App() {
 
             {activeTab === 'stats' && (
               <StatScannerPage
+                gameId={selectedGame?.id || ''}
+                liveStatus={liveStatus}
+                onNotify={notify}
+              />
+            )}
+
+            {activeTab === 'patcher' && (
+              <MethodPatcherPage
                 gameId={selectedGame?.id || ''}
                 liveStatus={liveStatus}
                 onNotify={notify}

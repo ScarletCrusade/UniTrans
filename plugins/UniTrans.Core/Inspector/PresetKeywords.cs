@@ -65,7 +65,8 @@ namespace UniTrans.Core.Inspector
 
         private static readonly string[] ConfigTableHints =
         {
-            "config_", "configinfo", "cginfo", "masterdata", "mastertable", "staticdata",
+            "config_", "configinfo", "configdata", "settingdata", "eventsetting", "heroinesetting",
+            "gatheritemdata", "cginfo", "masterdata", "mastertable", "staticdata",
             "tabledata", "datatable", "gamedefine", "define", "template", "desc_", "newsinfo",
             "eventtalk", "eventaction", "virtuecginfo", "npccginfo", "spreadsheet", "csv", "jsonconfig",
             "preferenceobject", "gamepreference", "eventobject", "taskobject", "actionobject",
@@ -115,7 +116,10 @@ namespace UniTrans.Core.Inspector
                 return false;
             }
 
-            if (lower.EndsWith("cginfo") || lower.EndsWith("configinfo") || lower.EndsWith("masterdata") ||
+            if (lower.EndsWith("cginfo") || lower.EndsWith("configinfo") || lower.EndsWith("configdata") ||
+                lower.EndsWith("settingdata") || lower.EndsWith("settinglist") || lower.EndsWith("paramsetting") ||
+                (lower.EndsWith("itemdata") && !lower.Contains("player") && !lower.Contains("inventory") && !lower.Contains("save")) ||
+                lower.EndsWith("masterdata") ||
                 lower.EndsWith("tabledata") || lower.EndsWith("datatable") || lower.StartsWith("config_") ||
                 (lower.StartsWith("language") && lower.Contains("cg")) ||
                 lower.StartsWith("eventtalk") || lower.StartsWith("eventaction") ||

@@ -532,8 +532,8 @@ export class SaveInspectorService {
         this.walkSaveDir(root, full, label, out, depth + 1, maxDepth, saveExtOnly);
       } else if (entry.isFile()) {
         if (lower.endsWith('.log') || lower.endsWith('.meta') || SaveInspectorService.IGNORED_UNITY_DATA_FILES.has(lower)) continue;
-        // Skip obvious media / script / bundle files everywhere
-        if (/\.(png|jpg|jpeg|webp|bmp|gif|wav|ogg|mp3|mp4|webm|avi|mov|bat|cmd|exe|dll|so|bundle|assets|ress|resource|bank|manifest|hash)$/i.test(lower))
+        // Skip obvious media / archive / script / bundle files everywhere
+        if (/\.(png|jpg|jpeg|webp|bmp|gif|wav|ogg|mp3|mp4|webm|avi|mov|bat|cmd|exe|dll|so|bundle|assets|ress|resource|bank|manifest|hash|zip|rar|7z|bak)$/i.test(lower))
           continue;
         // Inside *_Data or StreamingAssets, keep only real save-like extensions (.xml, .json, .sav, .save, .es3, .dat, .slot, .ini)
         if (saveExtOnly) {
@@ -687,8 +687,22 @@ export class SaveInspectorService {
       return { format, content: raw.toString('utf-8') };
     }
 
-    // Attempt automatic Easy Save 3 decryption for .es3 OR any AES-block-aligned binary save!
-    const plausibleEs3 = isPlausibleEs3EncryptedBuffer(raw);
+    // Detect schemaless binary serializer BEFORE deciding whether ES3 decryption even applies
+    const binarySerializer =
+      format === 'binary' ? detectBinarySerializer(raw, gameContext?.gameDir, gameContext?.dataDir) : undefined;
+    const isKnownArchiveHeader =
+      raw.length >= 4 &&
+      ((raw[0] === 0x50 && raw[1] === 0x4b && raw[2] === 0x03 && raw[3] === 0x04) || // ZIP
+        (raw[0] === 0x52 && raw[1] === 0x61 && raw[2] === 0x72 && raw[3] === 0x21) || // RAR
+        (raw[0] === 0x37 && raw[1] === 0x7a && raw[2] === 0xbc && raw[3] === 0xaf)); // 7z
+    const isKnownNonEs3Binary =
+      isKnownArchiveHeader ||
+      (binarySerializer !== undefined && binarySerializer !== 'C# Binary / Custom Encrypted');
+
+    // Attempt automatic Easy Save 3 decryption ONLY for .es3 files OR unknown AES-aligned binaries!
+    const plausibleEs3 =
+      !isKnownNonEs3Binary &&
+      (format === 'es3-encrypted' || isPlausibleEs3EncryptedBuffer(raw));
     if (plausibleEs3 && autoPasswords && autoPasswords.length > 0) {
       const tried = new Set<string>();
       for (const cand of autoPasswords) {
@@ -715,8 +729,7 @@ export class SaveInspectorService {
       content: raw.slice(0, 4096).toString('hex').match(/.{1,32}/g)?.join('\n') || '',
       es3Decrypted: false,
       es3CandidatePossible: plausibleEs3,
-      binarySerializer:
-        format === 'binary' ? detectBinarySerializer(raw, gameContext?.gameDir, gameContext?.dataDir) : undefined,
+      binarySerializer,
     };
   }
 

@@ -13,6 +13,7 @@ using UniTrans.Mono.Fonts;
 using UniTrans.Mono.Hooks;
 using UniTrans.Mono.Inspector;
 using UniTrans.Mono.Overlay;
+using UniTrans.Mono.Patcher;
 using UniTrans.Mono.Visual;
 
 namespace UniTrans.Mono
@@ -26,6 +27,7 @@ namespace UniTrans.Mono
         private MonoTextHooks _textHooks;
         private ManagedInspectorEngine _inspector;
         private MonoUnmosaicEngine _unmosaic;
+        private MonoHarmonyPatcher _patcher;
         private MonoEs3KeyHook _es3Hook;
         private IpcClient _ipc;
         private MonoOverlay _overlay;
@@ -49,6 +51,7 @@ namespace UniTrans.Mono
             var monoBridge = new MonoRuntimeBridge();
             _inspector = new ManagedInspectorEngine(monoBridge);
             _unmosaic = new MonoUnmosaicEngine(monoBridge, msg => Logger.LogInfo(msg));
+            _patcher = new MonoHarmonyPatcher(msg => Logger.LogInfo(msg));
 
             _ipc = new IpcClient(
                 _config.IpcHost,
@@ -82,7 +85,7 @@ namespace UniTrans.Mono
             SceneManager.sceneLoaded += OnSceneLoaded;
             _ipc.Start();
 
-            Logger.LogInfo($"UniTrans Studio Mono v1.6.0 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}, runInBackground={Application.runInBackground}");
+            Logger.LogInfo($"UniTrans Studio Mono v2.0.0 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}, runInBackground={Application.runInBackground}");
         }
 
         private void EnsureRunInBackground(Harmony harmony)
@@ -207,7 +210,8 @@ namespace UniTrans.Mono
                 }
             }
 
-            // 4. Apply frozen/locked stats smoothly
+            // 4. Apply frozen/locked stats & Speedhack smoothly
+            _patcher?.TickSpeedhack();
             _freezeTimer += dt;
             if (_freezeTimer >= 0.1f)
             {
@@ -231,7 +235,9 @@ namespace UniTrans.Mono
                     ["frozenCount"] = _inspector.FrozenCount,
                     ["translationEnabled"] = _config.TranslationEnabled,
                     ["unmosaicEnabled"] = _config.UnmosaicEnabled,
-                    ["unmosaicCount"] = _unmosaic.AffectedCount
+                    ["unmosaicCount"] = _unmosaic.AffectedCount,
+                    ["activePatchCount"] = _patcher?.ActivePatchCount ?? 0,
+                    ["timeScale"] = _patcher?.TargetTimeScale ?? 1.0f
                 });
             }
 
@@ -505,6 +511,110 @@ namespace UniTrans.Mono
                         ["hasEs3"] = _es3Hook != null && _es3Hook.HasEs3,
                         ["keys"] = keys
                     });
+                    break;
+                }
+
+                case "patch_search":
+                {
+                    var q = msg.GetString("query", "");
+                    var preset = msg.GetString("preset", "");
+                    var max = msg.GetInt("maxResults", 120);
+                    var res = _patcher.SearchMethods(q, preset, max);
+                    _ipc.SendResponse(reqId, true, res);
+                    break;
+                }
+
+                case "patch_apply":
+                {
+                    var methodKey = msg.GetString("methodKey", "");
+                    var action = msg.GetString("action", "skip");
+                    var numVal = msg.GetDouble("numericValue", 0);
+                    var onlyPos = msg.GetBool("onlyPositive", true);
+                    var (ok, rule, err) = _patcher.ApplyPatch(methodKey, action, numVal, onlyPos);
+                    _ipc.SendResponse(reqId, ok, new Dictionary<string, object>
+                    {
+                        ["rule"] = rule?.ToDict(),
+                        ["activePatches"] = _patcher.GetActivePatchList(),
+                        ["timeScale"] = _patcher.TargetTimeScale
+                    }, err);
+                    break;
+                }
+
+                case "patch_remove":
+                {
+                    var methodKey = msg.GetString("methodKey", "");
+                    _patcher.RemovePatch(methodKey);
+                    _ipc.SendResponse(reqId, true, new Dictionary<string, object>
+                    {
+                        ["activePatches"] = _patcher.GetActivePatchList(),
+                        ["timeScale"] = _patcher.TargetTimeScale
+                    });
+                    break;
+                }
+
+                case "patch_clear_all":
+                {
+                    int removed = _patcher.ClearAllPatches();
+                    _ipc.SendResponse(reqId, true, new Dictionary<string, object>
+                    {
+                        ["removedCount"] = removed,
+                        ["activePatches"] = _patcher.GetActivePatchList(),
+                        ["timeScale"] = _patcher.TargetTimeScale
+                    });
+                    break;
+                }
+
+                case "patch_list_active":
+                {
+                    _ipc.SendResponse(reqId, true, new Dictionary<string, object>
+                    {
+                        ["activePatches"] = _patcher.GetActivePatchList(),
+                        ["timeScale"] = _patcher.TargetTimeScale
+                    });
+                    break;
+                }
+
+                case "patch_set_timescale":
+                {
+                    float scale = (float)msg.GetDouble("timeScale", 1.0);
+                    _patcher.SetTimeScale(scale);
+                    if (!string.IsNullOrEmpty(reqId))
+                    {
+                        _ipc.SendResponse(reqId, true, new Dictionary<string, object>
+                        {
+                            ["timeScale"] = _patcher.TargetTimeScale
+                        });
+                    }
+                    break;
+                }
+
+                case "patch_apply_batch":
+                {
+                    var rules = msg.GetList("rules");
+                    int applied = 0;
+                    if (rules != null)
+                    {
+                        for (int i = 0; i < rules.Count; i++)
+                        {
+                            if (rules[i] is Dictionary<string, object> rd)
+                            {
+                                var (ok, _, _) = _patcher.ApplyPatch(
+                                    rd.GetString("methodKey", ""),
+                                    rd.GetString("action", "skip"),
+                                    rd.GetDouble("numericValue", 0),
+                                    rd.GetBool("onlyPositive", true));
+                                if (ok) applied++;
+                            }
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(reqId))
+                    {
+                        _ipc.SendResponse(reqId, true, new Dictionary<string, object>
+                        {
+                            ["appliedCount"] = applied,
+                            ["activePatches"] = _patcher.GetActivePatchList()
+                        });
+                    }
                     break;
                 }
 

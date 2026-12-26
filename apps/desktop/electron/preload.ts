@@ -79,6 +79,20 @@ const api = {
   getStatBookmarks: (gameId: string) => ipcRenderer.invoke('stats:bookmarks-get', gameId),
   saveStatBookmarks: (gameId: string, list: any[]) => ipcRenderer.invoke('stats:bookmarks-save', gameId, list),
 
+  // Harmony Runtime Method Patcher & Speedhack (Assembly-CSharp / IL2CPP)
+  searchHarmonyMethods: (gameId: string, params: { query?: string; preset?: string; maxResults?: number }) =>
+    ipcRenderer.invoke('patch:search', gameId, params),
+  applyHarmonyPatch: (
+    gameId: string,
+    params: { methodKey: string; action: string; numericValue: number; onlyPositive: boolean }
+  ) => ipcRenderer.invoke('patch:apply', gameId, params),
+  removeHarmonyPatch: (gameId: string, methodKey: string) =>
+    ipcRenderer.invoke('patch:remove', gameId, methodKey),
+  clearAllHarmonyPatches: (gameId: string) => ipcRenderer.invoke('patch:clear-all', gameId),
+  listActiveHarmonyPatches: (gameId: string) => ipcRenderer.invoke('patch:list-active', gameId),
+  setGameTimeScale: (gameId: string, timeScale: number) =>
+    ipcRenderer.invoke('patch:set-timescale', gameId, timeScale),
+
   // Save Inspector, Easy Save 3 (.es3) Decrypt/Encrypt & PlayerPrefs
   listSaveFiles: (gameId: string) => ipcRenderer.invoke('saves:list', gameId),
   pickSaveFile: () => ipcRenderer.invoke('saves:pick-file'),

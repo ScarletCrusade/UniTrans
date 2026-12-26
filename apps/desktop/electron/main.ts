@@ -675,6 +675,70 @@ function registerIpcHandlers(): void {
     return list;
   });
 
+  // === Harmony Runtime Method Patcher & Speedhack (Assembly-CSharp / IL2CPP) ===
+  ipcMain.handle(
+    'patch:search',
+    (_ev, gameId: string, params: { query?: string; preset?: string; maxResults?: number }) =>
+      bridge.sendRpc(gameId, { type: 'patch_search', ...params }, 20000)
+  );
+
+  ipcMain.handle(
+    'patch:apply',
+    async (
+      _ev,
+      gameId: string,
+      params: { methodKey: string; action: string; numericValue: number; onlyPositive: boolean }
+    ) => {
+      const res = await bridge.sendRpc(gameId, { type: 'patch_apply', ...params }, 15000);
+      if (res?.rule) {
+        const existing = store.getHarmonyPatches(gameId).filter((r) => r.methodKey !== res.rule.methodKey);
+        existing.unshift(res.rule);
+        store.saveHarmonyPatches(gameId, existing);
+      }
+      return { ...res, savedPatches: store.getHarmonyPatches(gameId) };
+    }
+  );
+
+  ipcMain.handle('patch:remove', async (_ev, gameId: string, methodKey: string) => {
+    const remaining = store.getHarmonyPatches(gameId).filter((r) => r.methodKey !== methodKey);
+    store.saveHarmonyPatches(gameId, remaining);
+    if (bridge.getSession(gameId)?.connected) {
+      const res = await bridge.sendRpc(gameId, { type: 'patch_remove', methodKey }, 10000);
+      return { ...res, savedPatches: remaining };
+    }
+    return { activePatches: [], savedPatches: remaining, timeScale: 1.0 };
+  });
+
+  ipcMain.handle('patch:clear-all', async (_ev, gameId: string) => {
+    store.saveHarmonyPatches(gameId, []);
+    if (bridge.getSession(gameId)?.connected) {
+      const res = await bridge.sendRpc(gameId, { type: 'patch_clear_all' }, 10000);
+      return { ...res, savedPatches: [] };
+    }
+    return { removedCount: 0, activePatches: [], savedPatches: [], timeScale: 1.0 };
+  });
+
+  ipcMain.handle('patch:list-active', async (_ev, gameId: string) => {
+    const savedPatches = store.getHarmonyPatches(gameId);
+    if (bridge.getSession(gameId)?.connected) {
+      try {
+        const res = await bridge.sendRpc(gameId, { type: 'patch_list_active' }, 8000);
+        return {
+          activePatches: res?.activePatches || [],
+          savedPatches,
+          timeScale: res?.timeScale ?? 1.0,
+        };
+      } catch {
+        // fallback to saved list
+      }
+    }
+    return { activePatches: [], savedPatches, timeScale: 1.0 };
+  });
+
+  ipcMain.handle('patch:set-timescale', (_ev, gameId: string, timeScale: number) =>
+    bridge.sendRpc(gameId, { type: 'patch_set_timescale', timeScale }, 8000)
+  );
+
   const collectEs3Candidates = async (gameId?: string) => {
     const candidates: Array<{ password: string; source: string }> = [];
     const seen = new Set<string>();

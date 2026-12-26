@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UniTrans.Core.Inspector;
+using UniTrans.Core.Patcher;
 using UniTrans.Core.Protocol;
 using UniTrans.Core.Translation;
 using UniTrans.Core.Visual;
@@ -753,5 +754,69 @@ namespace UniTrans.Tests
             Assert.Equal(0, UnmosaicMatcher.ClassifyCensorBoolFlag("isPaused"));
             Assert.Equal(0, UnmosaicMatcher.ClassifyCensorBoolFlag("musicEnabled"));
         }
+
+        private sealed class FakeConfigData { public int dummy = 0; }
+        private sealed class FakeEventSettingData { public int dummy = 0; }
+        private sealed class FakeHeroineSettingData { public int dummy = 0; }
+        private sealed class FakeGatherItemData { public int dummy = 0; }
+        private sealed class FakePlayDataManager { public int money = 0; }
+        private sealed class FakePlayerItemData { public int count = 0; }
+
+        [Fact]
+        public void PresetKeywords_FiltersStaticSettingConfigTemplates_WhileKeepingLivePlayData()
+        {
+            Assert.True(PresetKeywords.IsStaticConfigType(typeof(FakeConfigData)));
+            Assert.True(PresetKeywords.IsStaticConfigType(typeof(FakeEventSettingData)));
+            Assert.True(PresetKeywords.IsStaticConfigType(typeof(FakeHeroineSettingData)));
+            Assert.True(PresetKeywords.IsStaticConfigType(typeof(FakeGatherItemData)));
+
+            Assert.False(PresetKeywords.IsStaticConfigType(typeof(FakePlayDataManager)));
+            Assert.False(PresetKeywords.IsStaticConfigType(typeof(FakePlayerItemData)));
+            Assert.Equal(0, PresetKeywords.GetRootScanTier("SampleStudio.PlayData.PlayDataManager"));
+        }
+
+        [Fact]
+        public void MethodCatalog_SearchesPresets_SuggestsSafeActions_AndResolvesKeys()
+        {
+            // Search inside UniTrans.Tests assembly specifically
+            Func<string, bool> filter = asm => !asm.Equals("UniTrans.Tests", StringComparison.OrdinalIgnoreCase);
+
+            var godHits = MethodCatalog.SearchMethods("SampleCheatPlayData", "god_mode", 20, filter, out _);
+            Assert.Contains(godHits, h => h.MethodName == "TakeDamage" && h.SuggestedAction == "skip");
+
+            var multHits = MethodCatalog.SearchMethods("SampleCheatPlayData", "multiplier", 20, filter, out _);
+            var gainMoney = multHits.Find(h => h.MethodName == "GainMoney");
+            Assert.NotNull(gainMoney);
+            Assert.Equal("multiply_arg0", gainMoney.SuggestedAction);
+            Assert.Equal(10, gainMoney.SuggestedValue);
+            Assert.Contains("multiply_arg0", gainMoney.SupportedActions);
+            Assert.Contains("skip", gainMoney.SupportedActions);
+
+            var unlockHits = MethodCatalog.SearchMethods("SampleCheatPlayData", "unlock_all", 20, filter, out _);
+            Assert.Contains(unlockHits, h => h.MethodName == "IsCGUnlocked" && h.SuggestedAction == "return_true");
+            Assert.Contains(unlockHits, h => h.MethodName == "IsLocked" && h.SuggestedAction == "return_false");
+
+            var spendHits = MethodCatalog.SearchMethods("SampleCheatPlayData", "free_spend", 20, filter, out _);
+            Assert.Contains(spendHits, h => h.MethodName == "SpendGold" && h.SuggestedAction == "skip");
+            Assert.Contains(spendHits, h => h.MethodName == "GetShopPrice" && h.SuggestedAction == "return_const" && h.SuggestedValue == 0);
+
+            var resolved = MethodCatalog.ResolveMethodByKey(gainMoney.MethodKey, filter);
+            Assert.NotNull(resolved);
+            Assert.Equal("GainMoney", resolved.Name);
+        }
+    }
+}
+
+namespace SampleGame.PlayData
+{
+    public sealed class SampleCheatPlayData
+    {
+        public void TakeDamage(int dmg) { }
+        public void SpendGold(int cost) { }
+        public void GainMoney(int amount) { }
+        public bool IsCGUnlocked(int id) => false;
+        public bool IsLocked(int id) => true;
+        public int GetShopPrice(int itemId) => 500;
+        public float GetDropRate() => 0.1f;
     }
 }

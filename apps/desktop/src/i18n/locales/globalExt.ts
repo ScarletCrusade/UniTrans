@@ -9,6 +9,7 @@ export const ko: Dict = {
   navLibrary: '게임 라이브러리',
   navTranslator: '번역 & UI 사전',
   navStats: '스탯 & 메모리 편집',
+  navPatcher: '메서드 패치 & 배속',
   navSaves: '세이브 & PlayerPrefs',
   navSettings: '번역 엔진 & AI',
   ipcConnected: 'IPC 연결됨',
@@ -255,6 +256,16 @@ export const ko: Dict = {
   openDataDirBtn: '데이터 폴더 열기',
   storagePersistentBadge: '업데이트 시 자동 유지',
   storagePortableBadge: '포터블 모드 (portable.mode)',
+
+  patchBannerTitle: 'Assembly-CSharp / IL2CPP Harmony 메서드 패처 & 배속 (Speedhack)',
+  patchBannerDesc: 'Unity Mono 및 IL2CPP 게임의 C# 메서드를 RAM에서 실시간 후킹(무적, 무료 소비, CG 해금, 골드/경험치 배율, 게임 배속) — 원본 파일을 수정하지 않으며 게임별 자동 저장 및 언제든 복원 가능.',
+  patchSpeedTitle: '범용 게임 배속 (Time.timeScale)',
+  patchActiveTitle: '활성 Harmony 패치',
+  patchClearAllBtn: '모두 해제 (원복)',
+  patchSearchPlaceholder: '메서드 또는 클래스 이름 검색 (예: GainMoney, TakeDamage, Spend, IsUnlocked...)',
+  patchScanBtn: 'C# 메서드 스캔',
+  patchApplyBtn: '패치 적용',
+  patchRemoveBtn: '해제',
 };
 
 export const ru: Dict = {
@@ -264,6 +275,7 @@ export const ru: Dict = {
   navLibrary: 'Библиотека игр',
   navTranslator: 'Перевод и UI',
   navStats: 'Редактор статов',
+  navPatcher: 'Патчер методов & Спидхак',
   navSaves: 'Сейвы и Prefs',
   navSettings: 'Переводчик и AI',
   ipcConnected: 'IPC ПОДКЛЮЧЕН',
@@ -510,6 +522,16 @@ export const ru: Dict = {
   openDataDirBtn: 'Открыть папку данных',
   storagePersistentBadge: 'Сохраняется при обновлениях',
   storagePortableBadge: 'Портативный режим (portable.mode)',
+
+  patchBannerTitle: 'Harmony-патчер методов Assembly-CSharp / IL2CPP и Спидхак',
+  patchBannerDesc: 'Патчите C#-методы игры прямо в памяти для Unity Mono и IL2CPP (Бессмертие, Бесплатные траты, Открыть CG, Множитель ×10, Ускорение) — без изменения файлов игры, с автосохранением и мгновенным откатом.',
+  patchSpeedTitle: 'Универсальное ускорение игры (Time.timeScale)',
+  patchActiveTitle: 'Активные патчи Harmony',
+  patchClearAllBtn: 'Снять все патчи',
+  patchSearchPlaceholder: 'Поиск метода или класса (напр. GainMoney, TakeDamage, Spend, IsUnlocked...)',
+  patchScanBtn: 'Сканировать C#',
+  patchApplyBtn: 'Патчить',
+  patchRemoveBtn: 'Снять',
 };
 
 export const pt: Dict = {
@@ -519,6 +541,7 @@ export const pt: Dict = {
   navLibrary: 'Biblioteca de Jogos',
   navTranslator: 'Tradução & UI',
   navStats: 'Editor de Status',
+  navPatcher: 'Patcher de Métodos & Velocidade',
   navSaves: 'Saves & PlayerPrefs',
   navSettings: 'Tradutores & IA',
   ipcConnected: 'IPC CONECTADO',
@@ -765,4 +788,14 @@ export const pt: Dict = {
   openDataDirBtn: 'Abrir Pasta de Dados',
   storagePersistentBadge: 'Mantida entre atualizações',
   storagePortableBadge: 'Modo Portátil (portable.mode)',
+
+  patchBannerTitle: 'Harmony Method Patcher (Assembly-CSharp / IL2CPP) & Speedhack',
+  patchBannerDesc: 'Aplique patches ao vivo em métodos C# na RAM para Unity Mono e IL2CPP (God Mode, Compras Grátis, Liberar CG, Multiplicador ×10, Speedhack) — sem alterar arquivos originais e 100% reversível.',
+  patchSpeedTitle: 'Speedhack Universal de Velocidade (Time.timeScale)',
+  patchActiveTitle: 'Patches Harmony Ativos',
+  patchClearAllBtn: 'Remover Todos (Restaurar)',
+  patchSearchPlaceholder: 'Buscar método ou classe (ex.: GainMoney, TakeDamage, Spend, IsUnlocked...)',
+  patchScanBtn: 'Escanear Métodos C#',
+  patchApplyBtn: 'Aplicar',
+  patchRemoveBtn: 'Remover',
 };

@@ -422,18 +422,23 @@ describe('Save Inspector & Unity PlayerPrefs Utilities', () => {
     inspector.writeSaveFileWithBackup('g1', xorPath, JSON.stringify({ affection: 100 }), 'xor-json', { xorKey: rXor.xorKey });
     expect(JSON.parse(inspector.readSaveFile(xorPath).content).affection).toBe(100);
 
-    // 4. Schemaless MemoryPack binary save & .NET BinaryFormatter detection + Addressables exclusion
-    const mpPath = path.join(saveDir, 'save10');
-    fs.writeFileSync(mpPath, Buffer.from('f7a700007b1c131f02630000003d1ad0', 'hex'));
+    // 4. Schemaless MemoryPack binary save (even when size is divisible by 16!) must NEVER trigger ES3 false positive!
+    const mpPath = path.join(saveDir, 'save15');
+    fs.writeFileSync(mpPath, Buffer.from('f7a700007b1c131f02630000003d1ad0'.repeat(4), 'hex'));
     const rMp = inspector.readSaveFile(mpPath, [], { gameDir });
     expect(rMp.format).toBe('binary');
     expect(rMp.binarySerializer).toBe('MemoryPack Binary (C# Schemaless)');
+    expect(rMp.es3CandidatePossible).toBe(false);
+
+    // Backup .zip archives inside Save folder must also be filtered out cleanly
+    fs.writeFileSync(path.join(saveDir, 'Save_backup.zip'), Buffer.from('504b0304'.repeat(8), 'hex'));
 
     expect(detectBinarySerializer(Buffer.from('0001000000ffffffff0100000000000000', 'hex'))).toBe('.NET BinaryFormatter');
 
     const listed = inspector.listSaveFiles(gameDir, saveDir);
     expect(listed.some((f) => f.relativePath.includes('addressables'))).toBe(false);
-    expect(listed.some((f) => f.relativePath.endsWith('save10'))).toBe(true);
+    expect(listed.some((f) => f.relativePath.endsWith('.zip'))).toBe(false);
+    expect(listed.some((f) => f.relativePath.endsWith('save15'))).toBe(true);
   });
 
   it('reads, edits, and re-encodes 2-line Header + Base64-GZip JSON Unity save files (e.g. V-Lover)', () => {

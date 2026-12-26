@@ -104,35 +104,37 @@ namespace UniTrans.IL2CPP.Inspector
             EnsureTypeCache();
 
             var seenIds = new HashSet<int>();
-            var tier0Live = new List<RootObjectDescriptor>();
+            var tier0LiveMb = new List<RootObjectDescriptor>();
             var tier0Static = new List<RootObjectDescriptor>();
-            var tier1Live = new List<RootObjectDescriptor>();
+            var tier1LiveMb = new List<RootObjectDescriptor>();
             var tier1Static = new List<RootObjectDescriptor>();
+            var tier0So = new List<RootObjectDescriptor>();
+            var tier1So = new List<RootObjectDescriptor>();
             var tier2 = new List<RootObjectDescriptor>();
 
-            void AddLiveByTier(RootObjectDescriptor desc, int tier)
+            void AddMbByTier(RootObjectDescriptor desc, int tier)
             {
-                if (tier == 0) tier0Live.Add(desc);
-                else if (tier == 1) tier1Live.Add(desc);
+                if (tier == 0) tier0LiveMb.Add(desc);
+                else if (tier == 1) tier1LiveMb.Add(desc);
                 else tier2.Add(desc);
             }
 
-            // 1. Single-shot query for ALL loaded ScriptableObjects (PlayerDataObject, GalleryDataObject, etc.)
-            var soType = Il2CppUnityHelper.ScriptableObjectType;
-            if (soType != null)
+            void AddSoByTier(RootObjectDescriptor desc, int tier)
             {
-                CollectUnityObjects(soType, useResources: true, rootKind: "ScriptableObject", sceneName: "Assets", includeUi, seenIds, AddLiveByTier);
+                if (tier == 0) tier0So.Add(desc);
+                else if (tier == 1) tier1So.Add(desc);
+                else tier2.Add(desc);
             }
 
-            // 2. Single-shot query for ALL live MonoBehaviours (1 native call instead of 1,500!)
+            // 1. Live MonoBehaviours FIRST (single native query) — never starved by ScriptableObject asset templates!
             var mbType = Il2CppUnityHelper.MonoBehaviourType;
             if (mbType != null)
             {
                 var sceneName = Hooks.Il2CppTextHooks.GetActiveSceneName();
-                CollectUnityObjects(mbType, useResources: false, rootKind: "Scene", sceneName: sceneName, includeUi, seenIds, AddLiveByTier);
+                CollectUnityObjects(mbType, useResources: false, rootKind: "Scene", sceneName: sceneName, includeUi, seenIds, AddMbByTier);
             }
 
-            // 3. Cached static game singletons / data holders (ONLY real game static fields, never base UnityEngine statics!)
+            // 2. Cached static game singletons / data holders (PlayDataManager, SaveMgr, Global, Singleton<T>...)
             for (int i = 0; i < _cachedStaticRoots.Count; i++)
             {
                 var (desc, tier) = _cachedStaticRoots[i];
@@ -142,13 +144,22 @@ namespace UniTrans.IL2CPP.Inspector
                 else tier2.Add(desc);
             }
 
-            _log?.Invoke($"[IL2CPP Bridge] Roots ready in {sw.ElapsedMilliseconds}ms: liveT0={tier0Live.Count}, staticT0={tier0Static.Count}, liveT1={tier1Live.Count}, staticT1={tier1Static.Count}");
+            // 3. ScriptableObjects AFTER live MonoBehaviours & static singletons (some games hold live state in ScriptableObjects)
+            var soType = Il2CppUnityHelper.ScriptableObjectType;
+            if (soType != null)
+            {
+                CollectUnityObjects(soType, useResources: true, rootKind: "ScriptableObject", sceneName: "Assets", includeUi, seenIds, AddSoByTier);
+            }
 
-            // Yield LIVE Save/Player/Global/Gallery objects FIRST, then Tier-0 statics, then Tier-1 live, then rest!
-            for (int i = 0; i < tier0Live.Count; i++) yield return tier0Live[i];
+            _log?.Invoke($"[IL2CPP Bridge] Roots ready in {sw.ElapsedMilliseconds}ms: mbT0={tier0LiveMb.Count}, staticT0={tier0Static.Count}, soT0={tier0So.Count}, mbT1={tier1LiveMb.Count}, staticT1={tier1Static.Count}");
+
+            // Yield LIVE MonoBehaviours & Static Singletons FIRST, then ScriptableObjects, then Tier-2!
+            for (int i = 0; i < tier0LiveMb.Count; i++) yield return tier0LiveMb[i];
             for (int i = 0; i < tier0Static.Count; i++) yield return tier0Static[i];
-            for (int i = 0; i < tier1Live.Count; i++) yield return tier1Live[i];
+            for (int i = 0; i < tier0So.Count; i++) yield return tier0So[i];
+            for (int i = 0; i < tier1LiveMb.Count; i++) yield return tier1LiveMb[i];
             for (int i = 0; i < tier1Static.Count; i++) yield return tier1Static[i];
+            for (int i = 0; i < tier1So.Count; i++) yield return tier1So[i];
             for (int i = 0; i < tier2.Count; i++) yield return tier2[i];
         }
 
@@ -303,6 +314,7 @@ namespace UniTrans.IL2CPP.Inspector
             if (declaringType == null || string.IsNullOrEmpty(propName)) return false;
             try
             {
+                System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(declaringType.TypeHandle);
                 var fi = declaringType.GetField(
                     "NativeFieldInfoPtr_" + propName,
                     BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly);

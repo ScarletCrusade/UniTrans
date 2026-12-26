@@ -252,6 +252,8 @@ export class BridgeServer extends EventEmitter {
               translationEnabled: true,
               unmosaicEnabled: false,
               unmosaicCount: 0,
+              activePatchCount: 0,
+              timeScale: 1.0,
             };
             this.sessions.set(boundGameId, { gameId: boundGameId, socket, status, buffer: '' });
             this.emit('game-connected', status);
@@ -311,6 +313,12 @@ export class BridgeServer extends EventEmitter {
       if (entry.translated) flat[orig] = entry.translated;
     }
     this.sendOneWay(gameId, { type: 'reload_translations', clearExisting: true, entries: flat });
+
+    // Auto-reapply any saved Harmony method patch rules for this game
+    const savedPatches = this.store.getHarmonyPatches(gameId);
+    if (savedPatches.length > 0) {
+      this.sendOneWay(gameId, { type: 'patch_apply_batch', rules: savedPatches });
+    }
   }
 
   private handleMessage(gameId: string, msg: Record<string, any>): void {
@@ -340,6 +348,8 @@ export class BridgeServer extends EventEmitter {
             translationEnabled: msg.translationEnabled ?? session.status.translationEnabled,
             unmosaicEnabled: msg.unmosaicEnabled ?? session.status.unmosaicEnabled,
             unmosaicCount: msg.unmosaicCount ?? session.status.unmosaicCount,
+            activePatchCount: msg.activePatchCount ?? session.status.activePatchCount,
+            timeScale: msg.timeScale ?? session.status.timeScale,
           };
           this.emit('heartbeat', { ...session.status });
         }
