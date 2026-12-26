@@ -17,6 +17,7 @@ namespace UniTrans.Mono
         public bool TranslationEnabled { get; set; } = true;
         public bool AutoResizeUi { get; set; } = true;
         public bool ForceFontOverride { get; set; } = false;
+        public bool UnmosaicEnabled { get; set; } = false;
         public float FontScale { get; set; } = 1.0f;
         public string FontOverrideName { get; set; } = "Segoe UI";
         public string LocalCachePath { get; set; } = "";
@@ -61,6 +62,7 @@ namespace UniTrans.Mono
             if (dict.ContainsKey("translationEnabled")) TranslationEnabled = dict.GetBool("translationEnabled", TranslationEnabled);
             if (dict.ContainsKey("autoResizeUi")) AutoResizeUi = dict.GetBool("autoResizeUi", AutoResizeUi);
             if (dict.ContainsKey("forceFontOverride")) ForceFontOverride = dict.GetBool("forceFontOverride", ForceFontOverride);
+            if (dict.ContainsKey("unmosaicEnabled")) UnmosaicEnabled = dict.GetBool("unmosaicEnabled", UnmosaicEnabled);
             if (dict.ContainsKey("fontScale")) FontScale = (float)Math.Max(0.5, Math.Min(1.8, dict.GetDouble("fontScale", FontScale)));
             if (dict.ContainsKey("fontOverrideName")) FontOverrideName = dict.GetString("fontOverrideName", FontOverrideName);
             if (dict.ContainsKey("localCachePath"))

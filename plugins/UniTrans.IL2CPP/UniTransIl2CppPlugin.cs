@@ -12,6 +12,7 @@ using UniTrans.Core.Translation;
 using UniTrans.IL2CPP.Fonts;
 using UniTrans.IL2CPP.Hooks;
 using UniTrans.IL2CPP.Inspector;
+using UniTrans.IL2CPP.Visual;
 
 namespace UniTrans.IL2CPP
 {
@@ -24,12 +25,14 @@ namespace UniTrans.IL2CPP
         internal Il2CppFontPatcher FontPatcher { get; private set; }
         internal Il2CppTextHooks TextHooks { get; private set; }
         internal ManagedInspectorEngine Inspector { get; private set; }
+        internal Il2CppUnmosaicEngine Unmosaic { get; private set; }
         internal Il2CppEs3KeyHook Es3Hook { get; private set; }
         internal IpcClient Ipc { get; private set; }
 
         private Harmony _harmony;
         private long _lastFrameTickMs;
         private long _lastSweepMs;
+        private long _lastUnmosaicMs;
         private long _lastFreezeMs;
         private long _lastHeartbeatMs;
         private long _lastSaveMs;
@@ -47,7 +50,9 @@ namespace UniTrans.IL2CPP
             Cache.SetCacheFile(RuntimeConfig.LocalCachePath);
 
             FontPatcher = new Il2CppFontPatcher(msg => Log.LogInfo(msg));
-            Inspector = new ManagedInspectorEngine(new Il2CppRuntimeBridge(msg => Log.LogInfo(msg)));
+            var ilBridge = new Il2CppRuntimeBridge(msg => Log.LogInfo(msg));
+            Inspector = new ManagedInspectorEngine(ilBridge);
+            Unmosaic = new Il2CppUnmosaicEngine(ilBridge, msg => Log.LogInfo(msg));
 
             Ipc = new IpcClient(
                 RuntimeConfig.IpcHost,
@@ -79,7 +84,7 @@ namespace UniTrans.IL2CPP
 
             Ipc.Start();
 
-            Log.LogInfo($"UniTrans Studio IL2CPP v1.5.0 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
+            Log.LogInfo($"UniTrans Studio IL2CPP v1.6.0 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
         }
 
         private void EnsureRunInBackground(Harmony harmony)
@@ -198,6 +203,12 @@ namespace UniTrans.IL2CPP
                 try { TextHooks.SweepActiveSceneTexts(); } catch { }
             }
 
+            if (RuntimeConfig.UnmosaicEnabled && now - _lastUnmosaicMs >= 750)
+            {
+                _lastUnmosaicMs = now;
+                try { Unmosaic.Sweep(); } catch { }
+            }
+
             if (now - _lastFreezeMs >= 100)
             {
                 _lastFreezeMs = now;
@@ -217,7 +228,9 @@ namespace UniTrans.IL2CPP
                     ["hookedCount"] = TextHooks.HookedComponentCount,
                     ["translatedCount"] = TextHooks.TranslatedAppliedCount,
                     ["frozenCount"] = Inspector.FrozenCount,
-                    ["translationEnabled"] = RuntimeConfig.TranslationEnabled
+                    ["translationEnabled"] = RuntimeConfig.TranslationEnabled,
+                    ["unmosaicEnabled"] = RuntimeConfig.UnmosaicEnabled,
+                    ["unmosaicCount"] = Unmosaic.AffectedCount
                 });
             }
 
@@ -286,6 +299,17 @@ namespace UniTrans.IL2CPP
                 if (alt && (bool)_getKeyDownInt.Invoke(null, new[] { Enum.ToObject(keyCodeType, 114) }))
                 {
                     TextHooks.SweepActiveSceneTexts();
+                }
+
+                // KeyCode.M = 109 (Alt+M toggles Universal Unmosaic / Uncensor live!)
+                if (alt && (bool)_getKeyDownInt.Invoke(null, new[] { Enum.ToObject(keyCodeType, 109) }))
+                {
+                    RuntimeConfig.UnmosaicEnabled = !RuntimeConfig.UnmosaicEnabled;
+                    if (RuntimeConfig.UnmosaicEnabled)
+                        Unmosaic.Sweep(logSummary: true);
+                    else
+                        Unmosaic.RestoreAll();
+                    Log.LogInfo($"[IL2CPP] Unmosaic toggled (Alt+M): {RuntimeConfig.UnmosaicEnabled}");
                 }
             }
             catch { }
@@ -368,10 +392,22 @@ namespace UniTrans.IL2CPP
                 }
                 case "set_config":
                 {
+                    bool prevUnmosaic = RuntimeConfig.UnmosaicEnabled;
                     RuntimeConfig.ApplyFromDict(msg);
                     TextHooks.RefreshAllTrackedDisplay();
                     TextHooks.SweepActiveSceneTexts();
+                    if (RuntimeConfig.UnmosaicEnabled)
+                        Unmosaic.Sweep(logSummary: !prevUnmosaic);
+                    else if (prevUnmosaic)
+                        Unmosaic.RestoreAll();
                     if (!string.IsNullOrEmpty(reqId)) Ipc.SendResponse(reqId, true);
+                    break;
+                }
+                case "unmosaic_sweep":
+                {
+                    if (!RuntimeConfig.UnmosaicEnabled) RuntimeConfig.UnmosaicEnabled = true;
+                    var res = Unmosaic.Sweep(logSummary: true);
+                    if (!string.IsNullOrEmpty(reqId)) Ipc.SendResponse(reqId, true, res);
                     break;
                 }
                 case "sweep_ui":

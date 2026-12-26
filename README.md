@@ -28,7 +28,8 @@
   - Instant search by variable name or 1-click presets (*Money*, *Stats*, *Affection/Lust*, *Flags/CG*, *Items*)
   - Value-change scanner (*First Scan / Next Scan*) immune to memory shifts and encrypted values (`ObscuredInt` / `ReactiveProperty`)
   - Value Lock (**Freeze**), direct **Save File Editor** (JSON / Easy Save 3 / XML with auto-backup), and **PlayerPrefs** editor
-- **In-Game Shortcuts:** `F8` Quick HUD • `Alt + T` Toggle translation • `Alt + R` Rescan screen UI
+- **Universal Unity Unmosaic / Uncensor (`Alt + M`):** Reversible runtime engine for Mono & IL2CPP that automatically hides mosaic/censor overlays, zeroes mosaic shader parameters on multi-material meshes, disables post-process mosaic camera scripts, and flips censor flags *(works on games using runtime Unity shaders/overlays/flags)*.
+- **In-Game Shortcuts:** `F8` Quick HUD • `Alt + T` Toggle translation • `Alt + M` Toggle Unmosaic • `Alt + R` Rescan screen UI
 
 ### Quick Start (No Setup Needed)
 1. Download **`UniTrans-Studio-Portable.exe`** from [**Releases**](https://github.com/ScarletCrusade/UniTrans/releases).
@@ -66,7 +67,8 @@ npm run dist:exe       # Package standalone Windows .exe into release/
   - Tìm nhanh theo tên biến hoặc nút gợi ý sẵn (*Tiền*, *Chỉ số*, *Hảo cảm/Lust*, *Flag/CG*, *Vật phẩm*)
   - Quét đổi giá trị (*First / Next Scan*) hỗ trợ cả chỉ số mã hóa (`ObscuredInt` / `ReactiveProperty`) và tự phân biệt dữ liệu lưu được (`SAVEABLE DATA`) với hiển thị UI
   - Khóa giá trị (**Freeze**), sửa trực tiếp **File Save** (tự động sao lưu trước khi sửa) và **PlayerPrefs**
-- **Phím tắt trong game:** `F8` mở bảng điều khiển nổi • `Alt + T` bật/tắt dịch • `Alt + R` quét lại UI màn hình
+- **Gỡ Mosaic / Uncensor chung cho Unity (`Alt + M`):** Cơ chế hoàn tác sạch cho cả Mono & IL2CPP giúp tự ẩn lớp phủ mosaic/censor, đưa thông số shader mosaic về `0` trên material đa lớp, tắt script camera mosaic và gạt cờ boolean *(áp dụng cho game Unity che bằng shader/lớp phủ/cờ runtime)*.
+- **Phím tắt trong game:** `F8` mở bảng điều khiển nổi • `Alt + T` bật/tắt dịch • `Alt + M` bật/tắt Gỡ Mosaic • `Alt + R` quét lại UI màn hình
 
 ### Cách dùng nhanh (Không cần cài môi trường)
 1. Tải file **`UniTrans-Studio-Portable.exe`** ở mục [**Releases**](https://github.com/ScarletCrusade/UniTrans/releases).

@@ -37,6 +37,7 @@ export interface GameRuntimeConfig {
   translationEnabled: boolean;
   autoResizeUi: boolean;
   forceFontOverride: boolean;
+  unmosaicEnabled?: boolean;
   fontOverrideName: string;
   fontScale: number;
 }
@@ -180,6 +181,8 @@ export interface ConnectedGameStatus {
   translatedCount: number;
   frozenCount: number;
   translationEnabled: boolean;
+  unmosaicEnabled?: boolean;
+  unmosaicCount?: number;
 }
 
 export interface SaveFileInfo {

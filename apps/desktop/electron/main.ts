@@ -183,6 +183,7 @@ function registerIpcHandlers(): void {
         translationEnabled: true,
         autoResizeUi: true,
         forceFontOverride: false,
+        unmosaicEnabled: false,
         fontOverrideName: 'Segoe UI',
         fontScale: 1.0,
       },
@@ -270,6 +271,10 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('bridge:sweep-ui', (_ev, gameId: string) =>
     bridge.sendRpc(gameId, { type: 'sweep_ui' })
+  );
+
+  ipcMain.handle('bridge:sweep-unmosaic', (_ev, gameId: string) =>
+    bridge.sendRpc(gameId, { type: 'unmosaic_sweep' })
   );
 
   // === Translations & Glossary ===

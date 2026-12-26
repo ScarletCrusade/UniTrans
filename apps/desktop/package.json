@@ -1,6 +1,6 @@
 {
   "name": "unitrans-desktop",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "author": "ScarletCrusade",
   "private": true,
   "description": "UniTrans Studio Desktop Launcher, Translator & Unity Managed Stat/Save Editor",
@@ -79,8 +79,7 @@
     "adm-zip": "^0.5.16",
     "lucide-react": "^0.469.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "unitrans-studio": "file:../.."
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@types/adm-zip": "^0.5.7",

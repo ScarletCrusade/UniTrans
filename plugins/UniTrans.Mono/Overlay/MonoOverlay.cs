@@ -4,11 +4,12 @@ using UniTrans.Core.Inspector;
 using UniTrans.Core.Protocol;
 using UniTrans.Core.Translation;
 using UniTrans.Mono.Hooks;
+using UniTrans.Mono.Visual;
 
 namespace UniTrans.Mono.Overlay
 {
     /// <summary>
-    /// Compact in-game quick control panel toggled via F8 (plus Alt+T translation toggle & Alt+R sweep).
+    /// Compact in-game quick control panel toggled via F8 (plus Alt+T translation, Alt+M unmosaic, Alt+R sweep).
     /// </summary>
     public sealed class MonoOverlay
     {
@@ -17,21 +18,24 @@ namespace UniTrans.Mono.Overlay
         private readonly TranslationCache _cache;
         private readonly MonoTextHooks _hooks;
         private readonly ManagedInspectorEngine _inspector;
+        private readonly MonoUnmosaicEngine _unmosaic;
 
-        private Rect _windowRect = new Rect(24, 24, 340, 320);
+        private Rect _windowRect = new Rect(24, 24, 345, 355);
 
         public MonoOverlay(
             RuntimeConfig config,
             IpcClient ipc,
             TranslationCache cache,
             MonoTextHooks hooks,
-            ManagedInspectorEngine inspector)
+            ManagedInspectorEngine inspector,
+            MonoUnmosaicEngine unmosaic)
         {
             _config = config;
             _ipc = ipc;
             _cache = cache;
             _hooks = hooks;
             _inspector = inspector;
+            _unmosaic = unmosaic;
         }
 
         public void Draw()
@@ -63,11 +67,19 @@ namespace UniTrans.Mono.Overlay
                 _hooks.RefreshAllTrackedDisplay();
             }
 
-            bool newForceFont = GUILayout.Toggle(_config.ForceFontOverride, " Force Vietnamese Font Override");
+            bool newForceFont = GUILayout.Toggle(_config.ForceFontOverride, " Force Fallback Font Override");
             if (newForceFont != _config.ForceFontOverride)
             {
                 _config.ForceFontOverride = newForceFont;
                 _hooks.RefreshAllTrackedDisplay();
+            }
+
+            bool newUnmosaic = GUILayout.Toggle(_config.UnmosaicEnabled, $" Unmosaic / Uncensor (Alt+M) [{_unmosaic?.AffectedCount ?? 0}]");
+            if (newUnmosaic != _config.UnmosaicEnabled)
+            {
+                _config.UnmosaicEnabled = newUnmosaic;
+                if (_config.UnmosaicEnabled) _unmosaic?.Sweep(logSummary: true);
+                else _unmosaic?.RestoreAll();
             }
 
             GUILayout.BeginHorizontal();
@@ -106,7 +118,7 @@ namespace UniTrans.Mono.Overlay
             }
 
             GUILayout.Space(6);
-            GUILayout.Label("Shortcuts: F8 HUD | Alt+T Toggle | Alt+R Rescan");
+            GUILayout.Label("Shortcuts: F8 HUD | Alt+T Trans | Alt+M Unmosaic | Alt+R Rescan");
             GUILayout.EndVertical();
 
             GUI.DragWindow(new Rect(0, 0, 10000, 24));

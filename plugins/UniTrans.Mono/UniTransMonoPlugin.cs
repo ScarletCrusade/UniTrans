@@ -13,6 +13,7 @@ using UniTrans.Mono.Fonts;
 using UniTrans.Mono.Hooks;
 using UniTrans.Mono.Inspector;
 using UniTrans.Mono.Overlay;
+using UniTrans.Mono.Visual;
 
 namespace UniTrans.Mono
 {
@@ -24,12 +25,14 @@ namespace UniTrans.Mono
         private VietnameseFontPatcher _fontPatcher;
         private MonoTextHooks _textHooks;
         private ManagedInspectorEngine _inspector;
+        private MonoUnmosaicEngine _unmosaic;
         private MonoEs3KeyHook _es3Hook;
         private IpcClient _ipc;
         private MonoOverlay _overlay;
         private Harmony _harmony;
 
         private float _sweepTimer;
+        private float _unmosaicTimer;
         private float _freezeTimer;
         private float _heartbeatTimer;
         private float _saveCacheTimer;
@@ -43,7 +46,9 @@ namespace UniTrans.Mono
             _cache.SetCacheFile(_config.LocalCachePath);
 
             _fontPatcher = new VietnameseFontPatcher(msg => Logger.LogInfo(msg));
-            _inspector = new ManagedInspectorEngine(new MonoRuntimeBridge());
+            var monoBridge = new MonoRuntimeBridge();
+            _inspector = new ManagedInspectorEngine(monoBridge);
+            _unmosaic = new MonoUnmosaicEngine(monoBridge, msg => Logger.LogInfo(msg));
 
             _ipc = new IpcClient(
                 _config.IpcHost,
@@ -58,7 +63,7 @@ namespace UniTrans.Mono
                 OnTextCaptured,
                 msg => Logger.LogInfo(msg));
 
-            _overlay = new MonoOverlay(_config, _ipc, _cache, _textHooks, _inspector);
+            _overlay = new MonoOverlay(_config, _ipc, _cache, _textHooks, _inspector, _unmosaic);
 
             _harmony = new Harmony("com.unitrans.studio.mono.hooks");
             _textHooks.Install(_harmony);
@@ -77,7 +82,7 @@ namespace UniTrans.Mono
             SceneManager.sceneLoaded += OnSceneLoaded;
             _ipc.Start();
 
-            Logger.LogInfo($"UniTrans Studio Mono v1.5.0 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}, runInBackground={Application.runInBackground}");
+            Logger.LogInfo($"UniTrans Studio Mono v1.6.0 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}, runInBackground={Application.runInBackground}");
         }
 
         private void EnsureRunInBackground(Harmony harmony)
@@ -126,6 +131,7 @@ namespace UniTrans.Mono
         {
             try { if (!Application.runInBackground) Application.runInBackground = true; } catch { }
             _sweepTimer = 0.25f; // trigger almost immediate sweep right after scene initializes
+            _unmosaicTimer = 0.55f;
         }
 
         private void Update()
@@ -158,6 +164,16 @@ namespace UniTrans.Mono
                     _textHooks.SweepActiveSceneTexts();
                     Logger.LogInfo("[UniTrans] Forced UI sweep completed.");
                 }
+
+                if ((Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt)) && Input.GetKeyDown(KeyCode.M))
+                {
+                    _config.UnmosaicEnabled = !_config.UnmosaicEnabled;
+                    if (_config.UnmosaicEnabled)
+                        _unmosaic.Sweep(logSummary: true);
+                    else
+                        _unmosaic.RestoreAll();
+                    Logger.LogInfo($"[UniTrans] Unmosaic toggled (Alt+M): {_config.UnmosaicEnabled}");
+                }
             }
             catch { }
 
@@ -178,6 +194,17 @@ namespace UniTrans.Mono
             {
                 _sweepTimer = 0f;
                 try { _textHooks.SweepActiveSceneTexts(); } catch { }
+            }
+
+            // 3b. Periodic universal unmosaic / uncensor sweep when enabled
+            if (_config.UnmosaicEnabled)
+            {
+                _unmosaicTimer += dt;
+                if (_unmosaicTimer >= 0.65f)
+                {
+                    _unmosaicTimer = 0f;
+                    try { _unmosaic.Sweep(); } catch { }
+                }
             }
 
             // 4. Apply frozen/locked stats smoothly
@@ -202,7 +229,9 @@ namespace UniTrans.Mono
                     ["hookedCount"] = _textHooks.HookedComponentCount,
                     ["translatedCount"] = _textHooks.TranslatedAppliedCount,
                     ["frozenCount"] = _inspector.FrozenCount,
-                    ["translationEnabled"] = _config.TranslationEnabled
+                    ["translationEnabled"] = _config.TranslationEnabled,
+                    ["unmosaicEnabled"] = _config.UnmosaicEnabled,
+                    ["unmosaicCount"] = _unmosaic.AffectedCount
                 });
             }
 
@@ -337,11 +366,25 @@ namespace UniTrans.Mono
 
                 case "set_config":
                 {
+                    bool prevUnmosaic = _config.UnmosaicEnabled;
                     _config.ApplyFromDict(msg);
                     _textHooks.RefreshAllTrackedDisplay();
                     _textHooks.SweepActiveSceneTexts();
+                    if (_config.UnmosaicEnabled)
+                        _unmosaic.Sweep(logSummary: !prevUnmosaic);
+                    else if (prevUnmosaic)
+                        _unmosaic.RestoreAll();
                     if (!string.IsNullOrEmpty(reqId))
                         _ipc.SendResponse(reqId, true);
+                    break;
+                }
+
+                case "unmosaic_sweep":
+                {
+                    if (!_config.UnmosaicEnabled) _config.UnmosaicEnabled = true;
+                    var res = _unmosaic.Sweep(logSummary: true);
+                    if (!string.IsNullOrEmpty(reqId))
+                        _ipc.SendResponse(reqId, true, res);
                     break;
                 }
 

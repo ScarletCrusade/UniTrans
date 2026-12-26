@@ -16,6 +16,7 @@ import {
   Plus,
   X,
   ExternalLink,
+  Eye,
 } from 'lucide-react';
 import {
   ConnectedGameStatus,
@@ -202,6 +203,25 @@ export const LibraryPage: React.FC<Props> = ({
     };
     const updated = await window.unitrans.updateGame(next);
     onGamesChanged(updated);
+  };
+
+  const handleSweepUnmosaic = async (game: UnityGameProfile) => {
+    try {
+      if (!game.runtimeConfig.unmosaicEnabled) {
+        await handleUpdateRuntimeToggle(game, { unmosaicEnabled: true });
+      }
+      const res = await window.unitrans.sweepUnmosaic(game.id);
+      const total = Number(res?.affectedCount || 0);
+      const samples = Array.isArray(res?.samples) && res.samples.length > 0 ? ` (${res.samples.slice(0, 4).join(', ')})` : '';
+      onNotify(
+        total > 0
+          ? `Unmosaic active: neutralized ${total} mosaic/censor layer(s)${samples}.`
+          : `Unmosaic scan complete: no runtime shader/mesh/script mosaic layers found in current scene (press Alt+M again during H-scenes).`,
+        total > 0 ? 'success' : 'info'
+      );
+    } catch (err: any) {
+      onNotify(err?.message || 'Unmosaic sweep failed.', 'error');
+    }
   };
 
   const handleDownloadRuntime = async (backend: 'mono' | 'il2cpp', arch: 'x64' | 'x86') => {
@@ -484,6 +504,35 @@ export const LibraryPage: React.FC<Props> = ({
                           />
                           {t('toggleForceFont')} ({game.runtimeConfig.fontOverrideName})
                         </label>
+                        <label
+                          className="inline-flex items-center gap-1.5 cursor-pointer text-rose-200"
+                          title={t('unmosaicTooltip')}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(game.runtimeConfig.unmosaicEnabled)}
+                            onChange={(e) =>
+                              handleUpdateRuntimeToggle(game, { unmosaicEnabled: e.target.checked })
+                            }
+                            className="accent-rose-500"
+                          />
+                          {t('toggleUnmosaic')}
+                          {live?.connected && (live.unmosaicCount ?? 0) > 0 && (
+                            <span className="rounded bg-rose-500/25 border border-rose-500/40 px-1.5 py-0.5 font-mono text-[10px] text-rose-200">
+                              {live.unmosaicCount}
+                            </span>
+                          )}
+                        </label>
+                        {live?.connected && (
+                          <button
+                            onClick={() => handleSweepUnmosaic(game)}
+                            title={t('unmosaicTooltip')}
+                            className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 transition"
+                          >
+                            <Eye className="h-3 w-3" />
+                            {t('sweepUnmosaicBtn')}
+                          </button>
+                        )}
                         <label className="inline-flex items-center gap-2">
                           <span>{t('fontScaleLabel')}: {Math.round(game.runtimeConfig.fontScale * 100)}%</span>
                           <input

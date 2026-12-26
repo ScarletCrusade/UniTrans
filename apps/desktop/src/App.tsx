@@ -55,7 +55,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [uiLang, setUiLang] = useState<UiLanguage>(detectDefaultUiLang);
   const [appInfo, setAppInfo] = useState<AppMetaInfo>({
-    version: '1.5.0',
+    version: '1.6.0',
     author: 'ScarletCrusade',
     repoUrl: 'https://github.com/ScarletCrusade/UniTrans',
   });
@@ -245,6 +245,11 @@ export default function App() {
                   <span>{t('translatedLabel')}: <b>{liveStatus.cachedCount}</b></span>
                   <span>{t('frozenLabel')}: <b>{liveStatus.frozenCount}</b></span>
                   <span>{t('engineLabel')}: <b className="uppercase">{liveStatus.backend}</b></span>
+                  {liveStatus.unmosaicEnabled && (
+                    <span className="col-span-2 text-rose-300">
+                      Unmosaic: <b>ON ({liveStatus.unmosaicCount ?? 0})</b>
+                    </span>
+                  )}
                 </div>
               </div>
             ) : (

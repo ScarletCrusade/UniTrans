@@ -250,6 +250,8 @@ export class BridgeServer extends EventEmitter {
               translatedCount: 0,
               frozenCount: 0,
               translationEnabled: true,
+              unmosaicEnabled: false,
+              unmosaicCount: 0,
             };
             this.sessions.set(boundGameId, { gameId: boundGameId, socket, status, buffer: '' });
             this.emit('game-connected', status);
@@ -299,6 +301,7 @@ export class BridgeServer extends EventEmitter {
       sourceLang,
       targetLang,
       translateNonJapanese: sourceLang !== 'ja',
+      unmosaicEnabled: Boolean(match?.runtimeConfig?.unmosaicEnabled),
     });
 
     // Push saved translation dictionary for active targetLang to the live game immediately
@@ -335,6 +338,8 @@ export class BridgeServer extends EventEmitter {
             translatedCount: msg.translatedCount ?? session.status.translatedCount,
             frozenCount: msg.frozenCount ?? session.status.frozenCount,
             translationEnabled: msg.translationEnabled ?? session.status.translationEnabled,
+            unmosaicEnabled: msg.unmosaicEnabled ?? session.status.unmosaicEnabled,
+            unmosaicCount: msg.unmosaicCount ?? session.status.unmosaicCount,
           };
           this.emit('heartbeat', { ...session.status });
         }

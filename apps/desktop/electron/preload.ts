@@ -38,6 +38,7 @@ const api = {
   // Live Bridge
   getConnectedGames: () => ipcRenderer.invoke('bridge:connected-games'),
   sweepUi: (gameId: string) => ipcRenderer.invoke('bridge:sweep-ui', gameId),
+  sweepUnmosaic: (gameId: string) => ipcRenderer.invoke('bridge:sweep-unmosaic', gameId),
 
   // Translations & Glossary
   listTranslations: (gameId: string) => ipcRenderer.invoke('translations:list', gameId),

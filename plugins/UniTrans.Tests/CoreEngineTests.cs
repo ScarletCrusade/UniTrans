@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UniTrans.Core.Inspector;
 using UniTrans.Core.Protocol;
 using UniTrans.Core.Translation;
+using UniTrans.Core.Visual;
 using Xunit;
 
 namespace UniTrans.Tests
@@ -718,6 +719,39 @@ namespace UniTrans.Tests
             var flagItems = flagRes["items"] as List<object>;
             Assert.NotNull(flagItems);
             Assert.DoesNotContain(flagItems, it => ((Dictionary<string, object>)it)["path"].ToString().Contains("CharacterEventObject"));
+        }
+
+        [Fact]
+        public void UnmosaicMatcher_IdentifiesMosaicOverlaysShadersFlags_AndProtectsUncensoredOrNormalObjects()
+        {
+            // Positive matches (English, Romaji, Japanese, Chinese, compound overlays, tokens)
+            Assert.True(UnmosaicMatcher.IsMosaicName("MosaicPlane_01"));
+            Assert.True(UnmosaicMatcher.IsMosaicName("MozaikuMesh"));
+            Assert.True(UnmosaicMatcher.IsMosaicName("CensorBar"));
+            Assert.True(UnmosaicMatcher.IsMosaicName("モザイク_01"));
+            Assert.True(UnmosaicMatcher.IsMosaicName("马赛克遮挡"));
+            Assert.True(UnmosaicMatcher.IsMosaicName("body_mzk_01"));
+            Assert.True(UnmosaicMatcher.IsMosaicShaderName("Custom/PixelateMosaic"));
+            Assert.True(UnmosaicMatcher.IsMosaicShaderName("Hidden/URP/Mosaic"));
+            Assert.True(UnmosaicMatcher.IsMosaicBehaviourTypeName("MosaicPostEffect"));
+
+            // Safety exclusions: NEVER hide already-uncensored patches or normal game UI/body objects!
+            Assert.False(UnmosaicMatcher.IsMosaicName("UncensorBodyMesh"));
+            Assert.False(UnmosaicMatcher.IsMosaicName("NoMosaicPatch"));
+            Assert.False(UnmosaicMatcher.IsMosaicName("BlurBackgroundPanel"));
+            Assert.False(UnmosaicMatcher.IsMosaicName("HealthBar"));
+            Assert.False(UnmosaicMatcher.IsMosaicName("HeroineBody"));
+            Assert.True(UnmosaicMatcher.IsProtectedBodyOrContainer("Main Camera"));
+            Assert.True(UnmosaicMatcher.IsProtectedBodyOrContainer("Canvas"));
+
+            // Boolean censor/mosaic flag direction classification
+            Assert.Equal(-1, UnmosaicMatcher.ClassifyCensorBoolFlag("m_enableMosaic"));
+            Assert.Equal(-1, UnmosaicMatcher.ClassifyCensorBoolFlag("<isCensored>k__BackingField"));
+            Assert.Equal(-1, UnmosaicMatcher.ClassifyCensorBoolFlag("use_mozaic"));
+            Assert.Equal(+1, UnmosaicMatcher.ClassifyCensorBoolFlag("noMosaic"));
+            Assert.Equal(+1, UnmosaicMatcher.ClassifyCensorBoolFlag("isUncensored"));
+            Assert.Equal(0, UnmosaicMatcher.ClassifyCensorBoolFlag("isPaused"));
+            Assert.Equal(0, UnmosaicMatcher.ClassifyCensorBoolFlag("musicEnabled"));
         }
     }
 }

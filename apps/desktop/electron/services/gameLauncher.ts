@@ -202,6 +202,7 @@ export class GameLauncherService {
       translationEnabled: game.runtimeConfig.translationEnabled,
       autoResizeUi: game.runtimeConfig.autoResizeUi,
       forceFontOverride: game.runtimeConfig.forceFontOverride,
+      unmosaicEnabled: Boolean(game.runtimeConfig.unmosaicEnabled),
       fontOverrideName: game.runtimeConfig.fontOverrideName || 'Segoe UI',
       fontScale: game.runtimeConfig.fontScale || 1.0,
       localCachePath: this.store.getFlatCachePath(game.id, activeTarget),
