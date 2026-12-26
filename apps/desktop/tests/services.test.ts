@@ -46,6 +46,7 @@ import {
   scanSteamUnityGames,
 } from '../electron/services/steamScanner';
 import {
+  resolveGamePatchBrowseDir,
   resolvePatchTargetRelPaths,
   UncensorPatchManager,
 } from '../electron/services/uncensorPatchManager';
@@ -872,6 +873,40 @@ describe('External Uncensor Patch Manager (Smart Alignment, Auto-Backup & LIFO R
     expect(fs.readFileSync(resourcesPath).equals(origResources)).toBe(true);
     expect(fs.existsSync(path.join(gameDir, 'BepInEx', 'plugins', 'ExtraUncensor.dll'))).toBe(false);
     expect(mgr.listPatches('mad_island_test').length).toBe(0);
+
+    // 5. Reject selecting the game's own directory (or parent containing gameDir) as a patch folder
+    expect(() => mgr.installFromSource(gameProfile, gameDir)).toThrow(/game gốc/i);
+  });
+
+  it('opens each Unity game root folder directly for patch pickers without escaping into mixed multi-game folders', () => {
+    const libraryRoot = makeTempDir('unitrans-mixed-lib-');
+    const fallback = path.join(libraryRoot, 'Downloads');
+
+    // Mixed library containing both Unity & non-Unity games plus an unrelated patch archive
+    const unityFlatA = path.join(libraryRoot, '[Pack] SampleVN 64bit');
+    const unityFlatB = path.join(libraryRoot, 'ActionRPG_1.0');
+    const nonUnityUe5 = path.join(libraryRoot, 'UnrealTitle');
+    fs.mkdirSync(path.join(unityFlatA, 'SampleVN_Data'), { recursive: true });
+    fs.mkdirSync(path.join(unityFlatB, 'ActionRPG_Data'), { recursive: true });
+    fs.mkdirSync(path.join(nonUnityUe5, 'Content', 'Paks'), { recursive: true });
+    fs.writeFileSync(path.join(libraryRoot, 'OtherGame_uncensored_patch.zip'), 'stub');
+
+    // Flat Unity games must stay inside their OWN root folder, never jump out to libraryRoot
+    expect(resolveGamePatchBrowseDir(unityFlatA, fallback)).toBe(path.resolve(unityFlatA));
+    expect(resolveGamePatchBrowseDir(unityFlatB, fallback)).toBe(path.resolve(unityFlatB));
+
+    // Nested single-game wrapper folder (e.g. "SampleIsland/Sample Island/Sample Island.exe" + patch zip)
+    const nestedOuter = path.join(libraryRoot, 'Sample island');
+    const nestedInner = path.join(nestedOuter, 'Sample Island');
+    fs.mkdirSync(path.join(nestedInner, 'Sample Island_Data'), { recursive: true });
+    fs.writeFileSync(path.join(nestedOuter, 'SampleUncensor.zip'), 'stub');
+    expect(resolveGamePatchBrowseDir(nestedInner, fallback)).toBe(path.resolve(nestedOuter));
+
+    // Steam common library folder must stay inside the specific Steam Unity game folder
+    const steamCommon = path.join(makeTempDir('unitrans-steam-'), 'steamapps', 'common');
+    const steamGame = path.join(steamCommon, 'MyUnitySteamGame');
+    fs.mkdirSync(path.join(steamGame, 'MyUnitySteamGame_Data'), { recursive: true });
+    expect(resolveGamePatchBrowseDir(steamGame, fallback)).toBe(path.resolve(steamGame));
   });
 });
 

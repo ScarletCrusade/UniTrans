@@ -22,6 +22,136 @@ interface CandidateFile {
 
 const DATA_SUBDIRS = new Set(['streamingassets', 'managed', 'resources', 'il2cpp_data', 'plugins']);
 
+const GENERIC_LIBRARY_DIR_NAMES = new Set([
+  'common',
+  'steamapps',
+  'games',
+  'game',
+  'downloads',
+  'desktop',
+  'documents',
+  'users',
+  'program files',
+  'program files (x86)',
+  'r18',
+  'vn',
+  'visual novels',
+  'eroge',
+  'galgame',
+  'unity',
+]);
+
+const GENERIC_BUILD_SUBDIR_NAMES = new Set([
+  'win',
+  'win64',
+  'win32',
+  'windows',
+  'game',
+  'bin',
+  'build',
+  'release',
+  'x64',
+  'x86',
+  '64bit',
+  '32bit',
+  'pc',
+]);
+
+function normalizeFolderToken(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9\u3040-\u30ff\u4e00-\u9fff]+/g, '');
+}
+
+function looksLikeSeparateGameDir(dirPath: string): boolean {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const e of entries) {
+    const lower = e.name.toLowerCase();
+    if (e.isDirectory()) {
+      if (lower.endsWith('_data') || lower === 'content' || lower === 'www' || lower === 'renpy' || lower === 'engine') {
+        return true;
+      }
+    } else if (e.isFile()) {
+      if (lower === 'unityplayer.dll' || lower === 'gameassembly.dll' || lower === 'nw.dll' || lower === 'game.rgss3a') {
+        return true;
+      }
+      if (lower.endsWith('.exe') && !/(uncensor|mosaic|patch|mod|crack|cheat|unins|setup|redist|crash)/i.test(lower)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves the best starting directory for "Install Patch (.zip / File)" and "Patch Folder" dialogs
+ * for a given Unity game:
+ * - Always stays inside THIS specific Unity game's own root directory (never jumping up into a
+ *   multi-game collection folder like D:\Games or steamapps\common that holds other/non-Unity games).
+ * - If the game executable lives inside a dedicated single-game wrapper folder (e.g.
+ *   "D:\Games\SampleGame\SampleGame\SampleGame.exe"), opens that game's own outer wrapper folder
+ *   ("D:\Games\SampleGame") so sibling patch archives/folders right beside the build are immediately visible.
+ */
+export function resolveGamePatchBrowseDir(gameDir: string | undefined, fallbackDir: string): string {
+  if (!gameDir || !fs.existsSync(gameDir)) {
+    return fallbackDir;
+  }
+
+  const resolvedGameDir = path.resolve(gameDir);
+  const parentDir = path.dirname(resolvedGameDir);
+
+  // Never ascend to filesystem root or generic/multi-game library folders
+  if (!parentDir || parentDir === resolvedGameDir || !fs.existsSync(parentDir)) {
+    return resolvedGameDir;
+  }
+  const parentBase = path.basename(parentDir);
+  const gameBase = path.basename(resolvedGameDir);
+  if (GENERIC_LIBRARY_DIR_NAMES.has(parentBase.toLowerCase())) {
+    return resolvedGameDir;
+  }
+
+  let parentEntries: fs.Dirent[];
+  try {
+    parentEntries = fs.readdirSync(parentDir, { withFileTypes: true });
+  } catch {
+    return resolvedGameDir;
+  }
+
+  const siblingDirs = parentEntries.filter(
+    (e) => e.isDirectory() && e.name.toLowerCase() !== gameBase.toLowerCase() && !e.name.startsWith('.')
+  );
+
+  // A multi-game collection folder has several sibling directories or sibling game folders
+  if (siblingDirs.length > 2) {
+    return resolvedGameDir;
+  }
+  for (const sib of siblingDirs) {
+    if (looksLikeSeparateGameDir(path.join(parentDir, sib.name))) {
+      return resolvedGameDir;
+    }
+  }
+
+  const normParent = normalizeFolderToken(parentBase);
+  const normGame = normalizeFolderToken(gameBase);
+  const nameMatchesWrapper =
+    normParent.length >= 2 &&
+    normGame.length >= 2 &&
+    (normParent === normGame || normParent.includes(normGame) || normGame.includes(normParent));
+  const isBuildSubdir = GENERIC_BUILD_SUBDIR_NAMES.has(gameBase.toLowerCase());
+  const hasPatchFilesInParent = parentEntries.some(
+    (e) => e.isFile() && (/\.(zip|dll|assets|bundle|unity3d)$/i.test(e.name) || /(uncensor|mosaic|patch|mod)/i.test(e.name))
+  );
+
+  if (nameMatchesWrapper || isBuildSubdir || hasPatchFilesInParent) {
+    return parentDir;
+  }
+
+  return resolvedGameDir;
+}
+
 function toPosix(p: string): string {
   return p.replace(/\\/g, '/').replace(/^\/+/, '');
 }
@@ -191,6 +321,15 @@ export class UncensorPatchManager {
     const candidates: CandidateFile[] = [];
 
     if (stat.isDirectory()) {
+      const resolvedSrc = path.resolve(sourcePath).toLowerCase();
+      const resolvedGame = path.resolve(game.gameDir).toLowerCase();
+      const srcWithSep = resolvedSrc.endsWith(path.sep) ? resolvedSrc : resolvedSrc + path.sep;
+      if (resolvedSrc === resolvedGame || resolvedGame.startsWith(srcWithSep)) {
+        throw new Error(
+          'Thư mục đã chọn đang chứa chính game gốc! Hãy chọn đúng thư mục riêng của gói Patch Uncensor (đã giải nén) hoặc dùng nút "Cài Patch (.zip / File)" để chọn file .zip.'
+        );
+      }
+
       const walk = (dir: string, relBase: string) => {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
           const full = path.join(dir, entry.name);

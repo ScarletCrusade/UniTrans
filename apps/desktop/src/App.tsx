@@ -55,7 +55,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [uiLang, setUiLang] = useState<UiLanguage>(detectDefaultUiLang);
   const [appInfo, setAppInfo] = useState<AppMetaInfo>({
-    version: '1.8.0',
+    version: '1.8.1',
     author: 'ScarletCrusade',
     repoUrl: 'https://github.com/ScarletCrusade/UniTrans',
   });

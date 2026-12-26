@@ -20,7 +20,7 @@ import { GameLauncherService } from './services/gameLauncher';
 import { SaveInspectorService, scanGameAssetsForEs3Passwords } from './services/saveInspector';
 import { maskRichText, unmaskRichText } from './services/richTextMasker';
 import { detectSteamMetaForExe, scanSteamUnityGames } from './services/steamScanner';
-import { UncensorPatchManager } from './services/uncensorPatchManager';
+import { resolveGamePatchBrowseDir, UncensorPatchManager } from './services/uncensorPatchManager';
 import {
   collectLegacyDataDirs,
   migrateLegacyDataDirs,
@@ -407,20 +407,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('uncensor:pick-patch-file', async (_ev, gameId?: string) => {
     const game = gameId ? store.getGames().find((g) => g.id === gameId) : undefined;
-    let defaultPath = app.getPath('downloads');
-    if (game?.gameDir) {
-      const parentDir = path.dirname(game.gameDir);
-      const hasPatchNearby = (dir: string) => {
-        try {
-          if (!fs.existsSync(dir)) return false;
-          return fs.readdirSync(dir).some((n) => /\.(zip|rar|7z)$/i.test(n) || /(uncensor|mosaic|patch|mod)/i.test(n));
-        } catch {
-          return false;
-        }
-      };
-      if (hasPatchNearby(parentDir)) defaultPath = parentDir;
-      else if (hasPatchNearby(game.gameDir)) defaultPath = game.gameDir;
-    }
+    const defaultPath = resolveGamePatchBrowseDir(game?.gameDir, app.getPath('downloads'));
 
     const opts: Electron.OpenDialogOptions = {
       title: 'Chọn file Patch Uncensor (.zip, .dll, .assets, .bundle...)',
@@ -438,12 +425,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('uncensor:pick-patch-folder', async (_ev, gameId?: string) => {
     const game = gameId ? store.getGames().find((g) => g.id === gameId) : undefined;
-    let defaultPath = app.getPath('downloads');
-    if (game?.gameDir) {
-      const parentDir = path.dirname(game.gameDir);
-      if (fs.existsSync(parentDir)) defaultPath = parentDir;
-      else if (fs.existsSync(game.gameDir)) defaultPath = game.gameDir;
-    }
+    const defaultPath = resolveGamePatchBrowseDir(game?.gameDir, app.getPath('downloads'));
 
     const opts: Electron.OpenDialogOptions = {
       title: 'Chọn thư mục chứa Patch Uncensor',
