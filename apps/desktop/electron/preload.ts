@@ -39,8 +39,8 @@ const api = {
 
   // External Uncensor Patch Manager (with Auto-Backup & Restore)
   listUncensorPatches: (gameId?: string) => ipcRenderer.invoke('uncensor:list-patches', gameId),
-  pickUncensorPatchFile: () => ipcRenderer.invoke('uncensor:pick-patch-file'),
-  pickUncensorPatchFolder: () => ipcRenderer.invoke('uncensor:pick-patch-folder'),
+  pickUncensorPatchFile: (gameId?: string) => ipcRenderer.invoke('uncensor:pick-patch-file', gameId),
+  pickUncensorPatchFolder: (gameId?: string) => ipcRenderer.invoke('uncensor:pick-patch-folder', gameId),
   installUncensorPatch: (gameId: string, sourcePath: string) =>
     ipcRenderer.invoke('uncensor:install-patch', gameId, sourcePath),
   restoreUncensorPatches: (gameId: string) => ipcRenderer.invoke('uncensor:restore-patches', gameId),

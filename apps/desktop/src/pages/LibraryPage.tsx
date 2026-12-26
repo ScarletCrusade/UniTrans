@@ -274,8 +274,8 @@ export const LibraryPage: React.FC<Props> = ({
   const handleInstallPatch = async (game: UnityGameProfile, mode: 'file' | 'folder') => {
     const picked =
       mode === 'file'
-        ? await window.unitrans.pickUncensorPatchFile()
-        : await window.unitrans.pickUncensorPatchFolder();
+        ? await window.unitrans.pickUncensorPatchFile(game.id)
+        : await window.unitrans.pickUncensorPatchFolder(game.id);
     if (!picked) return;
 
     setBusyGameId(game.id);

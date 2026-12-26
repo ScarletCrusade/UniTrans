@@ -138,11 +138,18 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('games:pick-exe', async () => {
-    const res = await dialog.showOpenDialog({
+    const existing = store.getGames();
+    const defaultPath =
+      existing.length > 0 && fs.existsSync(path.dirname(existing[0].gameDir))
+        ? path.dirname(existing[0].gameDir)
+        : app.getPath('downloads');
+    const opts: Electron.OpenDialogOptions = {
       title: 'Chọn file .exe của game Unity',
+      defaultPath,
       filters: [{ name: 'Unity Game Executable', extensions: ['exe'] }],
       properties: ['openFile'],
-    });
+    };
+    const res = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts);
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0];
   });
@@ -254,24 +261,52 @@ function registerIpcHandlers(): void {
     return map;
   });
 
-  ipcMain.handle('uncensor:pick-patch-file', async () => {
-    const res = await dialog.showOpenDialog({
+  ipcMain.handle('uncensor:pick-patch-file', async (_ev, gameId?: string) => {
+    const game = gameId ? store.getGames().find((g) => g.id === gameId) : undefined;
+    let defaultPath = app.getPath('downloads');
+    if (game?.gameDir) {
+      const parentDir = path.dirname(game.gameDir);
+      const hasPatchNearby = (dir: string) => {
+        try {
+          if (!fs.existsSync(dir)) return false;
+          return fs.readdirSync(dir).some((n) => /\.(zip|rar|7z)$/i.test(n) || /(uncensor|mosaic|patch|mod)/i.test(n));
+        } catch {
+          return false;
+        }
+      };
+      if (hasPatchNearby(parentDir)) defaultPath = parentDir;
+      else if (hasPatchNearby(game.gameDir)) defaultPath = game.gameDir;
+    }
+
+    const opts: Electron.OpenDialogOptions = {
       title: 'Chọn file Patch Uncensor (.zip, .dll, .assets, .bundle...)',
+      defaultPath,
       filters: [
         { name: 'Uncensor Patch Archives & Files', extensions: ['zip', 'dll', 'assets', 'bundle', 'unity3d', 'resource'] },
         { name: 'All Files', extensions: ['*'] },
       ],
       properties: ['openFile'],
-    });
+    };
+    const res = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts);
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0];
   });
 
-  ipcMain.handle('uncensor:pick-patch-folder', async () => {
-    const res = await dialog.showOpenDialog({
+  ipcMain.handle('uncensor:pick-patch-folder', async (_ev, gameId?: string) => {
+    const game = gameId ? store.getGames().find((g) => g.id === gameId) : undefined;
+    let defaultPath = app.getPath('downloads');
+    if (game?.gameDir) {
+      const parentDir = path.dirname(game.gameDir);
+      if (fs.existsSync(parentDir)) defaultPath = parentDir;
+      else if (fs.existsSync(game.gameDir)) defaultPath = game.gameDir;
+    }
+
+    const opts: Electron.OpenDialogOptions = {
       title: 'Chọn thư mục chứa Patch Uncensor',
+      defaultPath,
       properties: ['openDirectory'],
-    });
+    };
+    const res = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts);
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0];
   });
