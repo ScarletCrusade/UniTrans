@@ -87,7 +87,7 @@ namespace UniTrans.IL2CPP
 
             Ipc.Start();
 
-            Log.LogInfo($"UniTrans Studio IL2CPP v2.0.1 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
+            Log.LogInfo($"UniTrans Studio IL2CPP v2.0.2 loaded! Game={Il2CppUnityHelper.GetAppString("productName")}, Unity={Il2CppUnityHelper.GetAppString("unityVersion")}, IPC={RuntimeConfig.IpcHost}:{RuntimeConfig.IpcPort}");
         }
 
         private void EnsureRunInBackground(Harmony harmony)
@@ -362,6 +362,14 @@ namespace UniTrans.IL2CPP
             {
                 case "translation_result":
                 {
+                    var packetLang = msg.GetString("targetLang", "");
+                    if (!string.IsNullOrEmpty(packetLang) &&
+                        !string.Equals(packetLang, RuntimeConfig.TargetLang, StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Ignore stale in-flight translation packet from a previous target language!
+                        break;
+                    }
+
                     var items = msg.GetList("items");
                     if (items != null)
                     {
@@ -400,9 +408,16 @@ namespace UniTrans.IL2CPP
                 case "set_config":
                 {
                     bool prevUnmosaic = RuntimeConfig.UnmosaicEnabled;
+                    string prevCachePath = RuntimeConfig.LocalCachePath;
                     RuntimeConfig.ApplyFromDict(msg);
-                    TextHooks.RefreshAllTrackedDisplay();
-                    TextHooks.SweepActiveSceneTexts();
+                    if (!string.Equals(prevCachePath, RuntimeConfig.LocalCachePath, StringComparison.OrdinalIgnoreCase))
+                        Cache.SetCachePathOnly(RuntimeConfig.LocalCachePath);
+                    bool skipRefresh = msg.GetBool("skipRefresh", false);
+                    if (!skipRefresh)
+                    {
+                        TextHooks.RefreshAllTrackedDisplay();
+                        TextHooks.SweepActiveSceneTexts();
+                    }
                     if (RuntimeConfig.UnmosaicEnabled)
                         Unmosaic.Sweep(logSummary: !prevUnmosaic);
                     else if (prevUnmosaic)

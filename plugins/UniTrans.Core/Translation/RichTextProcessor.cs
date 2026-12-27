@@ -570,6 +570,11 @@ namespace UniTrans.Core.Translation
             _debounceMs = Math.Max(60, debounceMs);
         }
 
+        public void Clear()
+        {
+            _entries.Clear();
+        }
+
         /// <summary>
         /// Returns true if text should be translated immediately; returns false if held for stabilization.
         /// </summary>

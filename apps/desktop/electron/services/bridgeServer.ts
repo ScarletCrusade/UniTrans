@@ -108,6 +108,8 @@ export class BridgeServer extends EventEmitter {
         sourceLang,
         targetLang,
         translateNonJapanese,
+        localCachePath: this.store.getFlatCachePath(gameId, targetLang),
+        skipRefresh: true,
       });
 
       const savedMap = this.getCachedDb(gameId, targetLang);
@@ -304,6 +306,8 @@ export class BridgeServer extends EventEmitter {
       targetLang,
       translateNonJapanese: sourceLang !== 'ja',
       unmosaicEnabled: Boolean(match?.runtimeConfig?.unmosaicEnabled),
+      localCachePath: this.store.getFlatCachePath(gameId, targetLang),
+      skipRefresh: true,
     });
 
     // Push saved translation dictionary for active targetLang to the live game immediately
@@ -433,8 +437,8 @@ export class BridgeServer extends EventEmitter {
       }
     }
 
-    if (immediateResults.length > 0) {
-      this.sendOneWay(gameId, { type: 'translation_result', items: immediateResults });
+    if (immediateResults.length > 0 && (this.store.getSettings().targetLang || 'vi') === targetLang) {
+      this.sendOneWay(gameId, { type: 'translation_result', targetLang, items: immediateResults });
     }
 
     if (toTranslate.length === 0) return;
@@ -480,7 +484,11 @@ export class BridgeServer extends EventEmitter {
         }
 
         if (outbound.length > 0) {
-          this.sendOneWay(gameId, { type: 'translation_result', items: outbound });
+          // Only push live to the running game if targetLang is STILL the active language
+          // (prevents stale in-flight requests from overwriting a newly switched language!)
+          if ((this.store.getSettings().targetLang || 'vi') === targetLang) {
+            this.sendOneWay(gameId, { type: 'translation_result', targetLang, items: outbound });
+          }
           this.scheduleDiskFlush(gameId, targetLang);
         }
       } finally {

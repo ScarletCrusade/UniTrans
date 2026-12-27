@@ -37,6 +37,16 @@ namespace UniTrans.Core.Translation
             LoadFromDisk();
         }
 
+        /// <summary>
+        /// Updates the target disk persistence path when switching languages live without loading
+        /// stale entries over an incoming reload_translations dictionary.
+        /// </summary>
+        public void SetCachePathOnly(string path)
+        {
+            if (!string.IsNullOrEmpty(path))
+                _localCachePath = path;
+        }
+
         public bool TryGet(string original, out string translated)
         {
             if (string.IsNullOrEmpty(original))
@@ -63,6 +73,10 @@ namespace UniTrans.Core.Translation
             {
                 _cache.Clear();
                 _inFlight.Clear();
+                lock (_queueLock)
+                {
+                    _batchQueue.Clear();
+                }
             }
             if (entries == null) return;
             foreach (var kv in entries)

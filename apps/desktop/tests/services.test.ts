@@ -665,6 +665,110 @@ describe('BridgeServer Loopback TCP NDJSON IPC', () => {
       bridge.stop();
     }
   });
+
+  it('pushes updated localCachePath, skipRefresh, and isolated targetLang cache on live language switch', async () => {
+    const dataDir = makeTempDir('unitrans-bridge-lang-');
+    const gameDir = makeTempDir('unitrans-bridge-game-');
+    const runtimeCfgDir = path.join(gameDir, 'BepInEx', 'plugins', 'UniTrans');
+    fs.mkdirSync(runtimeCfgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(runtimeCfgDir, 'unitrans_runtime.json'),
+      JSON.stringify({ sourceLang: 'auto', targetLang: 'vi', localCachePath: 'old.json' }),
+      'utf-8'
+    );
+
+    const store = new ProfileStore(dataDir);
+    store.saveTranslations(
+      'g_lang',
+      { Load: { original: 'Load', translated: '로드', componentType: 'TMP', sceneName: 'Title', manual: false, updatedAt: '' } },
+      'ko'
+    );
+    const launcher = new GameLauncherService(store, dataDir, dataDir);
+    const hub = new TranslationHub();
+    const bridge = new BridgeServer(store, hub);
+
+    const port = 39700 + Math.floor(Math.random() * 200);
+    await bridge.start(port);
+    const client = net.createConnection({ host: '127.0.0.1', port });
+
+    try {
+      await new Promise<void>((resolve) => client.once('connect', resolve));
+      const packets: any[] = [];
+      let recvBuf = '';
+      client.on('data', (chunk) => {
+        recvBuf += chunk.toString('utf-8');
+        let nl: number;
+        while ((nl = recvBuf.indexOf('\n')) >= 0) {
+          const line = recvBuf.slice(0, nl).trim();
+          recvBuf = recvBuf.slice(nl + 1);
+          if (line) packets.push(JSON.parse(line));
+        }
+      });
+
+      const connectedPromise = new Promise<any>((resolve) => bridge.once('game-connected', resolve));
+      client.write(JSON.stringify({ type: 'hello', gameId: 'g_lang', productName: 'LangTest', backend: 'il2cpp', arch: 'x64' }) + '\n');
+      await connectedPromise;
+
+      // Clear handshake packets then trigger live language switch to Korean
+      await new Promise((r) => setTimeout(r, 80));
+      packets.length = 0;
+
+      const settings = { ...store.getSettings(), sourceLang: 'auto', targetLang: 'ko' };
+      store.saveSettings(settings);
+      bridge.broadcastSettingsUpdate(settings);
+
+      await new Promise((r) => setTimeout(r, 100));
+      const setCfg = packets.find((p) => p.type === 'set_config');
+      const reload = packets.find((p) => p.type === 'reload_translations');
+      expect(setCfg).toBeDefined();
+      expect(setCfg.targetLang).toBe('ko');
+      expect(setCfg.skipRefresh).toBe(true);
+      expect(String(setCfg.localCachePath)).toContain('translations_flat_cache_ko.json');
+      expect(reload).toBeDefined();
+      expect(reload.clearExisting).toBe(true);
+      expect(reload.entries.Load).toBe('로드');
+
+      // Also verify on-disk unitrans_runtime.json language sync
+      const synced = launcher.syncLanguageConfigOnDisk(
+        {
+          id: 'g_lang',
+          name: 'LangTest',
+          exePath: path.join(gameDir, 'LangTest.exe'),
+          gameDir,
+          dataDir: path.join(gameDir, 'LangTest_Data'),
+          backend: 'il2cpp',
+          arch: 'x64',
+          unityVersion: '6000.2.6f2',
+          companyName: 'Test',
+          productName: 'LangTest',
+          persistentDataPath: '',
+          hasExistingBepInEx: true,
+          hasUniTransPlugin: true,
+          hasXUnityConflict: false,
+          addedAt: new Date().toISOString(),
+          runtimeConfig: {
+            sourceLang: 'auto',
+            targetLang: 'ko',
+            translateNonJapanese: true,
+            translationEnabled: true,
+            autoResizeUi: true,
+            forceFontOverride: false,
+            fontOverrideName: 'Segoe UI',
+            fontScale: 1,
+          },
+        },
+        'auto',
+        'ko'
+      );
+      expect(synced).toBe(true);
+      const diskCfg = JSON.parse(fs.readFileSync(path.join(runtimeCfgDir, 'unitrans_runtime.json'), 'utf-8'));
+      expect(diskCfg.targetLang).toBe('ko');
+      expect(String(diskCfg.localCachePath)).toContain('translations_flat_cache_ko.json');
+    } finally {
+      client.destroy();
+      bridge.stop();
+    }
+  });
 });
 
 describe('GameLauncherService BepInEx 6 IL2CPP Auto-Upgrade', () => {

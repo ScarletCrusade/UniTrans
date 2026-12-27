@@ -10,12 +10,16 @@ namespace UniTrans.IL2CPP.Hooks
     public sealed class TrackedIl2CppText
     {
         public int InstanceId;
-        public WeakReference ComponentRef;
+        // Strong reference to Il2CppInterop proxy so .NET GC never collects wrappers of live
+        // (active or temporarily inactive) native Unity UI components before a language switch.
+        // Dead/destroyed native Unity objects are pruned cleanly via IsUnityObjectAlive().
+        public object Component;
         public string Kind;
         public PropertyInfo TextProp;
         public string OriginalText;
         public string TranslatedText;
         public string LastAppliedText;
+        public int AppliedEpoch;
     }
 
     public sealed class Il2CppTextHooks
@@ -30,6 +34,8 @@ namespace UniTrans.IL2CPP.Hooks
         private readonly Action<string> _log;
 
         private readonly Dictionary<int, TrackedIl2CppText> _tracked = new Dictionary<int, TrackedIl2CppText>();
+        private readonly Dictionary<string, string> _translatedToOriginal = new Dictionary<string, string>(StringComparer.Ordinal);
+        private int _languageEpoch;
         private bool _isApplyingInternally;
 
         private Type _uguiTextType;
@@ -237,8 +243,22 @@ namespace UniTrans.IL2CPP.Hooks
         private string HandleIncomingText(object comp, string incoming)
         {
             int id = Il2CppUnityHelper.GetInstanceId(comp);
-            if (_tracked.TryGetValue(id, out var existing) && existing.LastAppliedText == incoming)
-                return incoming;
+            if (_tracked.TryGetValue(id, out var existing))
+            {
+                existing.Component = comp;
+                if (existing.LastAppliedText == incoming)
+                {
+                    if (existing.AppliedEpoch == _languageEpoch)
+                        return incoming;
+                    // Game re-assigned stale text from a previous language epoch -> recover original source!
+                    incoming = existing.OriginalText;
+                }
+            }
+            else if (_translatedToOriginal.TryGetValue(incoming, out var recoveredOrig))
+            {
+                // Newly cloned/instantiated prefab carrying text already translated in a prior language
+                incoming = recoveredOrig;
+            }
 
             if (!RichTextProcessor.ShouldTranslate(incoming, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
             {
@@ -265,6 +285,8 @@ namespace UniTrans.IL2CPP.Hooks
                 string display = RichTextProcessor.NormalizeDisplayText(translated, _config.TargetLang);
                 entry.TranslatedText = display;
                 entry.LastAppliedText = display;
+                entry.AppliedEpoch = _languageEpoch;
+                RecordReverseMapping(entry.OriginalText, translated, display);
                 ApplyFont(comp, kind, display);
                 ExpandVisibleCharLimitIfClipped(comp, kind, display);
                 TranslatedAppliedCount++;
@@ -305,6 +327,7 @@ namespace UniTrans.IL2CPP.Hooks
             SweepIl2CppType(_uguiTextType, "uGUI");
             SweepIl2CppType(_tmpTextType, "TMP");
             SweepIl2CppType(_textMeshType, "TextMesh");
+            PruneDeadTracked();
         }
 
         private void SweepIl2CppType(Type clrType, string kind)
@@ -327,8 +350,59 @@ namespace UniTrans.IL2CPP.Hooks
                 if (string.IsNullOrEmpty(cur)) continue;
 
                 int id = Il2CppUnityHelper.GetInstanceId(typedObj);
-                if (_tracked.TryGetValue(id, out var existing) && existing.LastAppliedText == cur)
-                    continue;
+                if (_tracked.TryGetValue(id, out var existing))
+                {
+                    existing.Component = typedObj;
+
+                    // Re-activated component still showing text from a previous language epoch -> refresh from OriginalText!
+                    if (existing.AppliedEpoch != _languageEpoch &&
+                        !string.IsNullOrEmpty(existing.LastAppliedText) &&
+                        existing.LastAppliedText == cur)
+                    {
+                        if (_config.TranslationEnabled)
+                        {
+                            if (_cache.TryGet(existing.OriginalText, out var newTrans))
+                            {
+                                ApplyTranslationToEntry(existing, newTrans);
+                            }
+                            else
+                            {
+                                existing.TranslatedText = null;
+                                SetTextSafe(existing, existing.OriginalText, patchFont: false);
+                                existing.LastAppliedText = null;
+                                existing.AppliedEpoch = _languageEpoch;
+                                if (RichTextProcessor.ShouldTranslate(existing.OriginalText, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
+                                {
+                                    _cache.QueueForTranslation(existing.OriginalText, existing.Kind, GetActiveSceneName());
+                                    _onTextCaptured?.Invoke(existing.OriginalText, "", existing.Kind, GetActiveSceneName());
+                                }
+                            }
+                        }
+                        else
+                        {
+                            SetTextSafe(existing, existing.OriginalText, patchFont: false);
+                            existing.LastAppliedText = null;
+                            existing.AppliedEpoch = _languageEpoch;
+                        }
+                        continue;
+                    }
+
+                    if (existing.LastAppliedText == cur)
+                    {
+                        if (_config.TranslationEnabled && _cache.TryGet(existing.OriginalText, out var cachedNow))
+                        {
+                            var normNow = RichTextProcessor.NormalizeDisplayText(cachedNow, _config.TargetLang);
+                            if (existing.TranslatedText != normNow)
+                                ApplyTranslationToEntry(existing, cachedNow);
+                        }
+                        continue;
+                    }
+                }
+                else if (_translatedToOriginal.TryGetValue(cur, out var recoveredOrig))
+                {
+                    // Cloned/re-instantiated prefab with a brand new InstanceId still holding a previous-language translation
+                    cur = recoveredOrig;
+                }
 
                 if (!RichTextProcessor.ShouldTranslate(cur, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
                     continue;
@@ -336,7 +410,7 @@ namespace UniTrans.IL2CPP.Hooks
                 var entry = RegisterOrUpdate(id, typedObj, kind, textProp, cur);
                 if (_config.TranslationEnabled && _cache.TryGet(cur, out var translated))
                     ApplyTranslationToEntry(entry, translated);
-                else
+                else if (_config.TranslationEnabled)
                 {
                     _cache.QueueForTranslation(cur, kind, GetActiveSceneName());
                     _onTextCaptured?.Invoke(cur, "", kind, GetActiveSceneName());
@@ -350,7 +424,6 @@ namespace UniTrans.IL2CPP.Hooks
             {
                 if (kv.Value.OriginalText == originalKey)
                 {
-                    kv.Value.TranslatedText = translatedText;
                     if (_config.TranslationEnabled)
                         ApplyTranslationToEntry(kv.Value, translatedText);
                 }
@@ -359,10 +432,25 @@ namespace UniTrans.IL2CPP.Hooks
 
         public void RefreshAllTrackedDisplay(bool clearUncached = false)
         {
-            foreach (var kv in _tracked)
+            if (clearUncached)
             {
-                var entry = kv.Value;
-                if (entry.ComponentRef?.Target == null) continue;
+                _languageEpoch++;
+                _debouncer.Clear();
+            }
+
+            var snapshot = new List<TrackedIl2CppText>(_tracked.Values);
+            List<int> deadIds = null;
+
+            for (int i = 0; i < snapshot.Count; i++)
+            {
+                var entry = snapshot[i];
+                if (!Il2CppUnityHelper.IsUnityObjectAlive(entry.Component))
+                {
+                    if (deadIds == null) deadIds = new List<int>();
+                    deadIds.Add(entry.InstanceId);
+                    continue;
+                }
+
                 if (_config.TranslationEnabled)
                 {
                     if (_cache.TryGet(entry.OriginalText, out var cached))
@@ -374,6 +462,7 @@ namespace UniTrans.IL2CPP.Hooks
                         entry.TranslatedText = null;
                         SetTextSafe(entry, entry.OriginalText, patchFont: false);
                         entry.LastAppliedText = null;
+                        entry.AppliedEpoch = _languageEpoch;
                         if (RichTextProcessor.ShouldTranslate(entry.OriginalText, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
                             _cache.QueueForTranslation(entry.OriginalText, entry.Kind, GetActiveSceneName());
                     }
@@ -385,7 +474,14 @@ namespace UniTrans.IL2CPP.Hooks
                 else
                 {
                     SetTextSafe(entry, entry.OriginalText, patchFont: false);
+                    entry.LastAppliedText = null;
                 }
+            }
+
+            if (deadIds != null)
+            {
+                for (int i = 0; i < deadIds.Count; i++)
+                    _tracked.Remove(deadIds[i]);
             }
         }
 
@@ -393,13 +489,15 @@ namespace UniTrans.IL2CPP.Hooks
         {
             string display = RichTextProcessor.NormalizeDisplayText(translated, _config.TargetLang);
             entry.TranslatedText = display;
+            entry.AppliedEpoch = _languageEpoch;
+            RecordReverseMapping(entry.OriginalText, translated, display);
             SetTextSafe(entry, display, patchFont: true);
             TranslatedAppliedCount++;
         }
 
         private void SetTextSafe(TrackedIl2CppText entry, string val, bool patchFont)
         {
-            var comp = entry.ComponentRef?.Target;
+            var comp = entry.Component;
             if (!Il2CppUnityHelper.IsUnityObjectAlive(comp)) return;
             if (entry.TextProp == null || !entry.TextProp.CanWrite) return;
 
@@ -413,6 +511,36 @@ namespace UniTrans.IL2CPP.Hooks
             }
             catch { }
             finally { _isApplyingInternally = false; }
+        }
+
+        private void RecordReverseMapping(string original, string rawTranslated, string display)
+        {
+            if (string.IsNullOrEmpty(original)) return;
+            if (_translatedToOriginal.Count >= 8000)
+                _translatedToOriginal.Clear();
+            if (!string.IsNullOrEmpty(display) && display != original)
+                _translatedToOriginal[display] = original;
+            if (!string.IsNullOrEmpty(rawTranslated) && rawTranslated != original && rawTranslated != display)
+                _translatedToOriginal[rawTranslated] = original;
+        }
+
+        private void PruneDeadTracked()
+        {
+            if (_tracked.Count < 400) return;
+            List<int> dead = null;
+            foreach (var kv in _tracked)
+            {
+                if (!Il2CppUnityHelper.IsUnityObjectAlive(kv.Value.Component))
+                {
+                    if (dead == null) dead = new List<int>();
+                    dead.Add(kv.Key);
+                }
+            }
+            if (dead != null)
+            {
+                for (int i = 0; i < dead.Count; i++)
+                    _tracked.Remove(dead[i]);
+            }
         }
 
         /// <summary>
@@ -465,19 +593,21 @@ namespace UniTrans.IL2CPP.Hooks
                 entry = new TrackedIl2CppText
                 {
                     InstanceId = id,
-                    ComponentRef = new WeakReference(comp),
+                    Component = comp,
                     Kind = kind,
                     TextProp = prop,
-                    OriginalText = original
+                    OriginalText = original,
+                    AppliedEpoch = _languageEpoch
                 };
                 _tracked[id] = entry;
             }
             else
             {
-                entry.ComponentRef = new WeakReference(comp);
+                entry.Component = comp;
                 entry.OriginalText = original;
                 entry.TranslatedText = null;
                 entry.LastAppliedText = null;
+                entry.AppliedEpoch = _languageEpoch;
             }
             return entry;
         }

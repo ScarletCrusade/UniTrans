@@ -17,6 +17,7 @@ namespace UniTrans.Mono.Hooks
         public string OriginalText;
         public string TranslatedText;
         public string LastAppliedText;
+        public int AppliedEpoch;
     }
 
     /// <summary>
@@ -36,6 +37,8 @@ namespace UniTrans.Mono.Hooks
         private readonly Action<string, string, string, string> _onTextCaptured;
 
         private readonly Dictionary<int, TrackedTextComponent> _tracked = new Dictionary<int, TrackedTextComponent>();
+        private readonly Dictionary<string, string> _translatedToOriginal = new Dictionary<string, string>(StringComparer.Ordinal);
+        private int _languageEpoch;
         private bool _isApplyingInternally;
         private Type _uguiTextType;
         private Type _tmpTextType;
@@ -281,9 +284,21 @@ namespace UniTrans.Mono.Hooks
             if (comp == null || string.IsNullOrEmpty(incoming)) return incoming;
             int id = comp.GetInstanceID();
 
-            // Skip re-processing if this exact translated value was already applied
-            if (_tracked.TryGetValue(id, out var existing) && existing.LastAppliedText == incoming)
-                return incoming;
+            // Skip re-processing only if this exact translated value belongs to the CURRENT language epoch
+            if (_tracked.TryGetValue(id, out var existing))
+            {
+                existing.ComponentRef = new WeakReference(comp);
+                if (existing.LastAppliedText == incoming)
+                {
+                    if (existing.AppliedEpoch == _languageEpoch)
+                        return incoming;
+                    incoming = existing.OriginalText;
+                }
+            }
+            else if (_translatedToOriginal.TryGetValue(incoming, out var recoveredOrig))
+            {
+                incoming = recoveredOrig;
+            }
 
             if (!RichTextProcessor.ShouldTranslate(incoming, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
             {
@@ -310,6 +325,8 @@ namespace UniTrans.Mono.Hooks
                 string display = RichTextProcessor.NormalizeDisplayText(translated, _config.TargetLang);
                 entry.TranslatedText = display;
                 entry.LastAppliedText = display;
+                entry.AppliedEpoch = _languageEpoch;
+                RecordReverseMapping(entry.OriginalText, translated, display);
                 ApplyFontAndLayout(comp, kind, display);
                 TranslatedAppliedCount++;
                 _onTextCaptured?.Invoke(incoming, translated, kind, GetActiveSceneName());
@@ -388,16 +405,54 @@ namespace UniTrans.Mono.Hooks
 
                 if (_tracked.TryGetValue(id, out var existing))
                 {
-                    if (existing.LastAppliedText == current) continue;
-                    if (_config.TranslationEnabled && _cache.TryGet(existing.OriginalText, out var cachedNow))
+                    existing.ComponentRef = new WeakReference(comp);
+
+                    if (existing.AppliedEpoch != _languageEpoch &&
+                        !string.IsNullOrEmpty(existing.LastAppliedText) &&
+                        existing.LastAppliedText == current)
                     {
-                        var normalizedNow = RichTextProcessor.NormalizeDisplayText(cachedNow, _config.TargetLang);
-                        if (existing.TranslatedText != normalizedNow)
+                        if (_config.TranslationEnabled)
                         {
-                            ApplyTranslationToEntry(existing, cachedNow);
-                            continue;
+                            if (_cache.TryGet(existing.OriginalText, out var newTrans))
+                            {
+                                ApplyTranslationToEntry(existing, newTrans);
+                            }
+                            else
+                            {
+                                existing.TranslatedText = null;
+                                SetComponentTextSafe(existing, existing.OriginalText, patchFont: false);
+                                existing.LastAppliedText = null;
+                                existing.AppliedEpoch = _languageEpoch;
+                                if (RichTextProcessor.ShouldTranslate(existing.OriginalText, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
+                                {
+                                    _cache.QueueForTranslation(existing.OriginalText, existing.ComponentKind, GetActiveSceneName());
+                                    _onTextCaptured?.Invoke(existing.OriginalText, string.Empty, existing.ComponentKind, GetActiveSceneName());
+                                }
+                            }
                         }
+                        else
+                        {
+                            SetComponentTextSafe(existing, existing.OriginalText, patchFont: false);
+                            existing.LastAppliedText = null;
+                            existing.AppliedEpoch = _languageEpoch;
+                        }
+                        continue;
                     }
+
+                    if (existing.LastAppliedText == current)
+                    {
+                        if (_config.TranslationEnabled && _cache.TryGet(existing.OriginalText, out var cachedNow))
+                        {
+                            var normalizedNow = RichTextProcessor.NormalizeDisplayText(cachedNow, _config.TargetLang);
+                            if (existing.TranslatedText != normalizedNow)
+                                ApplyTranslationToEntry(existing, cachedNow);
+                        }
+                        continue;
+                    }
+                }
+                else if (_translatedToOriginal.TryGetValue(current, out var recoveredOrig))
+                {
+                    current = recoveredOrig;
                 }
 
                 if (!RichTextProcessor.ShouldTranslate(current, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
@@ -408,7 +463,7 @@ namespace UniTrans.Mono.Hooks
                 {
                     ApplyTranslationToEntry(entry, translated);
                 }
-                else
+                else if (_config.TranslationEnabled)
                 {
                     _cache.QueueForTranslation(current, kind, GetActiveSceneName());
                     _onTextCaptured?.Invoke(current, string.Empty, kind, GetActiveSceneName());
@@ -442,11 +497,24 @@ namespace UniTrans.Mono.Hooks
         /// </summary>
         public void RefreshAllTrackedDisplay(bool clearUncached = false)
         {
-            foreach (var kv in _tracked)
+            if (clearUncached)
             {
-                var entry = kv.Value;
+                _languageEpoch++;
+                _debouncer.Clear();
+            }
+
+            var snapshot = new List<TrackedTextComponent>(_tracked.Values);
+            List<int> deadIds = null;
+
+            for (int i = 0; i < snapshot.Count; i++)
+            {
+                var entry = snapshot[i];
                 if (!(entry.ComponentRef?.Target is Component comp) || comp == null)
+                {
+                    if (deadIds == null) deadIds = new List<int>();
+                    deadIds.Add(entry.InstanceId);
                     continue;
+                }
 
                 if (_config.TranslationEnabled)
                 {
@@ -459,6 +527,7 @@ namespace UniTrans.Mono.Hooks
                         entry.TranslatedText = null;
                         SetComponentTextSafe(entry, entry.OriginalText, patchFont: false);
                         entry.LastAppliedText = null;
+                        entry.AppliedEpoch = _languageEpoch;
                         if (RichTextProcessor.ShouldTranslate(entry.OriginalText, _config.SourceLang, _config.TranslateNonJapanese, _config.TargetLang))
                             _cache.QueueForTranslation(entry.OriginalText, entry.ComponentKind, GetActiveSceneName());
                     }
@@ -470,7 +539,14 @@ namespace UniTrans.Mono.Hooks
                 else
                 {
                     SetComponentTextSafe(entry, entry.OriginalText, patchFont: false);
+                    entry.LastAppliedText = null;
                 }
+            }
+
+            if (deadIds != null)
+            {
+                for (int i = 0; i < deadIds.Count; i++)
+                    _tracked.Remove(deadIds[i]);
             }
         }
 
@@ -478,8 +554,21 @@ namespace UniTrans.Mono.Hooks
         {
             string display = RichTextProcessor.NormalizeDisplayText(translated, _config.TargetLang);
             entry.TranslatedText = display;
+            entry.AppliedEpoch = _languageEpoch;
+            RecordReverseMapping(entry.OriginalText, translated, display);
             SetComponentTextSafe(entry, display, patchFont: true);
             TranslatedAppliedCount++;
+        }
+
+        private void RecordReverseMapping(string original, string rawTranslated, string display)
+        {
+            if (string.IsNullOrEmpty(original)) return;
+            if (_translatedToOriginal.Count >= 8000)
+                _translatedToOriginal.Clear();
+            if (!string.IsNullOrEmpty(display) && display != original)
+                _translatedToOriginal[display] = original;
+            if (!string.IsNullOrEmpty(rawTranslated) && rawTranslated != original && rawTranslated != display)
+                _translatedToOriginal[rawTranslated] = original;
         }
 
         private void SetComponentTextSafe(TrackedTextComponent entry, string textValue, bool patchFont)
@@ -547,7 +636,8 @@ namespace UniTrans.Mono.Hooks
                     ComponentRef = new WeakReference(comp),
                     ComponentKind = kind,
                     TextProperty = textProp,
-                    OriginalText = original
+                    OriginalText = original,
+                    AppliedEpoch = _languageEpoch
                 };
                 _tracked[id] = entry;
             }
@@ -557,6 +647,7 @@ namespace UniTrans.Mono.Hooks
                 entry.OriginalText = original;
                 entry.TranslatedText = null;
                 entry.LastAppliedText = null;
+                entry.AppliedEpoch = _languageEpoch;
             }
             return entry;
         }

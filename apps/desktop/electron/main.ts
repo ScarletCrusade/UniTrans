@@ -556,6 +556,7 @@ function registerIpcHandlers(): void {
     // Push live to running Unity game immediately!
     bridge.sendOneWay(gameId, {
       type: 'translation_result',
+      targetLang,
       items: [{ key: original, translated, isFullText: true }],
     });
     return entry;
@@ -589,7 +590,7 @@ function registerIpcHandlers(): void {
     }
     store.saveTranslations(gameId, db, targetLang);
     bridge.invalidateTranslationCache(gameId, targetLang);
-    bridge.sendOneWay(gameId, { type: 'translation_result', items: pushItems });
+    bridge.sendOneWay(gameId, { type: 'translation_result', targetLang, items: pushItems });
     return db;
   });
 
@@ -927,12 +928,13 @@ function registerIpcHandlers(): void {
 
     const langChanged = prev.sourceLang !== next.sourceLang || prev.targetLang !== next.targetLang;
     if (langChanged) {
-      // Sync language config into stored game profiles & push live to running games immediately!
+      // Sync language config into stored game profiles, unitrans_runtime.json on disk & live games immediately!
       const games = store.getGames();
       for (const g of games) {
         g.runtimeConfig.sourceLang = next.sourceLang;
         g.runtimeConfig.targetLang = next.targetLang;
         g.runtimeConfig.translateNonJapanese = next.sourceLang !== 'ja';
+        launcher.syncLanguageConfigOnDisk(g, next.sourceLang, next.targetLang);
       }
       store.saveGames(games);
       bridge.broadcastSettingsUpdate(next);

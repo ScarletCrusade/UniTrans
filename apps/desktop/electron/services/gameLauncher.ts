@@ -253,6 +253,22 @@ export class GameLauncherService {
     }
   }
 
+  public syncLanguageConfigOnDisk(game: UnityGameProfile, sourceLang: string, targetLang: string): boolean {
+    const cfgPath = path.join(game.gameDir, 'BepInEx', 'plugins', 'UniTrans', 'unitrans_runtime.json');
+    if (!fs.existsSync(cfgPath)) return false;
+    try {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      cfg.sourceLang = sourceLang;
+      cfg.targetLang = targetLang;
+      cfg.translateNonJapanese = sourceLang !== 'ja';
+      cfg.localCachePath = this.store.getFlatCachePath(game.id, targetLang);
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf-8');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   public launchGame(game: UnityGameProfile): { pid: number; launchMode: 'direct' } {
     if (!fs.existsSync(game.exePath)) {
       throw new Error(`Không tìm thấy file game: ${game.exePath}`);

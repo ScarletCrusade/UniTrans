@@ -85,7 +85,7 @@ namespace UniTrans.Mono
             SceneManager.sceneLoaded += OnSceneLoaded;
             _ipc.Start();
 
-            Logger.LogInfo($"UniTrans Studio Mono v2.0.1 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}, runInBackground={Application.runInBackground}");
+            Logger.LogInfo($"UniTrans Studio Mono v2.0.2 loaded! Game={Application.productName}, Unity={Application.unityVersion}, IPC={_config.IpcHost}:{_config.IpcPort}, runInBackground={Application.runInBackground}");
         }
 
         private void EnsureRunInBackground(Harmony harmony)
@@ -330,6 +330,13 @@ namespace UniTrans.Mono
             {
                 case "translation_result":
                 {
+                    var packetLang = msg.GetString("targetLang", "");
+                    if (!string.IsNullOrEmpty(packetLang) &&
+                        !string.Equals(packetLang, _config.TargetLang, StringComparison.OrdinalIgnoreCase))
+                    {
+                        break;
+                    }
+
                     var items = msg.GetList("items");
                     if (items != null)
                     {
@@ -373,9 +380,16 @@ namespace UniTrans.Mono
                 case "set_config":
                 {
                     bool prevUnmosaic = _config.UnmosaicEnabled;
+                    string prevCachePath = _config.LocalCachePath;
                     _config.ApplyFromDict(msg);
-                    _textHooks.RefreshAllTrackedDisplay();
-                    _textHooks.SweepActiveSceneTexts();
+                    if (!string.Equals(prevCachePath, _config.LocalCachePath, StringComparison.OrdinalIgnoreCase))
+                        _cache.SetCachePathOnly(_config.LocalCachePath);
+                    bool skipRefresh = msg.GetBool("skipRefresh", false);
+                    if (!skipRefresh)
+                    {
+                        _textHooks.RefreshAllTrackedDisplay();
+                        _textHooks.SweepActiveSceneTexts();
+                    }
                     if (_config.UnmosaicEnabled)
                         _unmosaic.Sweep(logSummary: !prevUnmosaic);
                     else if (prevUnmosaic)

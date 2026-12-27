@@ -831,6 +831,50 @@ namespace UniTrans.Tests
             Assert.Equal(rawFullWidth, RichTextProcessor.NormalizeDisplayText(rawFullWidth, "zh"));
             Assert.Equal(rawFullWidth, RichTextProcessor.NormalizeDisplayText(rawFullWidth, "ko"));
         }
+
+        [Fact]
+        public void TranslationCache_AndDebouncer_ClearStaleQueueAndIsolateFlatCacheOnLanguageSwitch()
+        {
+            string tmpDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "unitrans_test_" + Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(tmpDir);
+            try
+            {
+                string viPath = System.IO.Path.Combine(tmpDir, "translations_flat_cache.json");
+                string koPath = System.IO.Path.Combine(tmpDir, "translations_flat_cache_ko.json");
+
+                var cache = new TranslationCache();
+                cache.SetCacheFile(viPath);
+                cache.Set("NewGame", "Trò chơi mới", save: true);
+                cache.QueueForTranslation("Option", "TMP", "Title");
+
+                // Switch live to Korean: update path ONLY (must NOT overwrite viPath!), clear old cache + pending batch queue
+                cache.SetCachePathOnly(koPath);
+                cache.BulkLoad(new Dictionary<string, object> { ["Load"] = "로드" }, clearExisting: true);
+
+                // Queued "Option" from Vietnamese epoch must have been cleared from _batchQueue
+                Assert.Null(cache.PopBatchIfReady(Environment.TickCount64 + 1000, 32, 0));
+                Assert.False(cache.TryGet("NewGame", out _));
+                Assert.True(cache.TryGet("Load", out var koLoad));
+                Assert.Equal("로드", koLoad);
+
+                // Background SaveToDisk must write Korean to koPath and leave viPath completely intact!
+                cache.SaveToDisk();
+                Assert.Contains("Trò chơi mới", System.IO.File.ReadAllText(viPath));
+                Assert.Contains("로드", System.IO.File.ReadAllText(koPath));
+
+                // TypewriterDebouncer.Clear cancels pending callbacks across language switch
+                var debouncer = new TypewriterDebouncer(100);
+                string fired = null;
+                debouncer.Observe(7, "え", 1000, s => fired = s);
+                debouncer.Clear();
+                debouncer.Tick(2000);
+                Assert.Null(fired);
+            }
+            finally
+            {
+                try { System.IO.Directory.Delete(tmpDir, true); } catch { }
+            }
+        }
     }
 }
 
