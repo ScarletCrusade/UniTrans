@@ -725,16 +725,23 @@ namespace UniTrans.Tests
         [Fact]
         public void UnmosaicMatcher_IdentifiesMosaicOverlaysShadersFlags_AndProtectsUncensoredOrNormalObjects()
         {
-            // Positive matches (English, Romaji, Japanese, Chinese, compound overlays, tokens)
+            // Positive matches (English, Romaji, Japanese, Chinese, compound overlays, URP features/decals, tokens)
             Assert.True(UnmosaicMatcher.IsMosaicName("MosaicPlane_01"));
             Assert.True(UnmosaicMatcher.IsMosaicName("MozaikuMesh"));
             Assert.True(UnmosaicMatcher.IsMosaicName("CensorBar"));
             Assert.True(UnmosaicMatcher.IsMosaicName("モザイク_01"));
+            Assert.True(UnmosaicMatcher.IsMosaicName("黒海苔_01"));
+            Assert.True(UnmosaicMatcher.IsMosaicName("謎の光"));
+            Assert.True(UnmosaicMatcher.IsMosaicName("MosaicRendererFeature"));
+            Assert.True(UnmosaicMatcher.IsMosaicName("CensorDecal"));
             Assert.True(UnmosaicMatcher.IsMosaicName("马赛克遮挡"));
             Assert.True(UnmosaicMatcher.IsMosaicName("body_mzk_01"));
             Assert.True(UnmosaicMatcher.IsMosaicShaderName("Custom/PixelateMosaic"));
             Assert.True(UnmosaicMatcher.IsMosaicShaderName("Hidden/URP/Mosaic"));
             Assert.True(UnmosaicMatcher.IsMosaicBehaviourTypeName("MosaicPostEffect"));
+            Assert.Contains("_MOSAIC_ON", UnmosaicMatcher.SafeDisableShaderKeywords);
+            Assert.Contains("_MosaicSize", UnmosaicMatcher.SafeGlobalZeroFloatProperties);
+            Assert.DoesNotContain("_Alpha", UnmosaicMatcher.SafeGlobalZeroFloatProperties);
 
             // Safety exclusions: NEVER hide already-uncensored patches or normal game UI/body objects!
             Assert.False(UnmosaicMatcher.IsMosaicName("UncensorBodyMesh"));

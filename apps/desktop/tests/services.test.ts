@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
 import net from 'net';
-import { detectUnityGame } from '../electron/services/unityDetector';
+import { detectEncryptedIl2CppMetadata, detectUnityGame } from '../electron/services/unityDetector';
 import {
   applyPreGlossary,
   buildLlmSystemPrompt,
@@ -1194,5 +1194,86 @@ describe('Persistent Data Storage, Legacy Auto-Migration & Hooked-Game Recovery'
     // Re-scan with g1Exe in existing set marks alreadyAdded = true
     const foundAgain = scanHookedGamesInDir(gamesRoot, new Set([g1Exe.toLowerCase()]));
     expect(foundAgain[0].alreadyAdded).toBe(true);
+  });
+
+  it('detects encrypted IL2CPP global-metadata.dat, blocks unsafe hook deploy, diagnoses logs, and preserves game changelog on unhook', async () => {
+    const dataDir = makeTempDir('unitrans-enc-data-');
+    const gameDir = makeTempDir('unitrans-enc-game-');
+    const unityData = path.join(gameDir, 'ProtectedGame_Data');
+    const metaDir = path.join(unityData, 'il2cpp_data', 'Metadata');
+    fs.mkdirSync(metaDir, { recursive: true });
+    const exePath = path.join(gameDir, 'ProtectedGame.exe');
+    writeMinimalPe(exePath, 'x64');
+    fs.writeFileSync(path.join(gameDir, 'GameAssembly.dll'), 'stub');
+    fs.writeFileSync(path.join(gameDir, 'UnityPlayer.dll'), 'stub');
+    fs.writeFileSync(path.join(gameDir, 'changelog.txt'), 'Game own changelog - must never be deleted');
+
+    // 1. Valid unencrypted Unity IL2CPP metadata header (magic 0xFAB11BAF + version 29)
+    const validHdr = Buffer.alloc(16);
+    validHdr.writeUInt32LE(0xfab11baf, 0);
+    validHdr.writeInt32LE(29, 4);
+    fs.writeFileSync(path.join(metaDir, 'global-metadata.dat'), validHdr);
+    expect(detectEncryptedIl2CppMetadata(unityData)).toBe(false);
+    expect(detectUnityGame(exePath).hasEncryptedMetadata).toBe(false);
+
+    // 2. Encrypted metadata header (non-magic bytes)
+    const encHdr = Buffer.from([0x1b, 0x81, 0xe1, 0x1f, 0xb1, 0x4f, 0xdc, 0xe5, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    fs.writeFileSync(path.join(metaDir, 'global-metadata.dat'), encHdr);
+    expect(detectEncryptedIl2CppMetadata(unityData)).toBe(true);
+    expect(detectUnityGame(exePath).hasEncryptedMetadata).toBe(true);
+
+    // 3. prepareAndDeploy refuses to inject BepInEx into encrypted IL2CPP game
+    const store = new ProfileStore(dataDir);
+    const launcher = new GameLauncherService(store, dataDir, dataDir);
+    const profile: any = {
+      id: 'enc_test',
+      name: 'ProtectedGame',
+      exePath,
+      gameDir,
+      dataDir: unityData,
+      backend: 'il2cpp',
+      arch: 'x64',
+      unityVersion: '2022.3.62f3',
+      companyName: 'Test',
+      productName: 'ProtectedGame',
+      persistentDataPath: '',
+      hasExistingBepInEx: false,
+      hasUniTransPlugin: false,
+      hasXUnityConflict: false,
+      hasEncryptedMetadata: true,
+      addedAt: new Date().toISOString(),
+      runtimeConfig: {
+        sourceLang: 'auto',
+        targetLang: 'vi',
+        translateNonJapanese: true,
+        translationEnabled: true,
+        autoResizeUi: true,
+        forceFontOverride: false,
+        fontOverrideName: 'Segoe UI',
+        fontScale: 1,
+      },
+    };
+    await expect(launcher.prepareAndDeploy(profile)).rejects.toThrow(/global-metadata\.dat/i);
+
+    // 4. diagnoseBepInExLaunchFailure extracts clear message from BepInEx/LogOutput.log
+    fs.mkdirSync(path.join(gameDir, 'BepInEx'), { recursive: true });
+    fs.writeFileSync(
+      path.join(gameDir, 'BepInEx', 'LogOutput.log'),
+      '[Error :InteropManager] System.FormatException: Invalid or corrupt metadata (magic number check failed)',
+      'utf-8'
+    );
+    expect(launcher.diagnoseBepInExLaunchFailure(gameDir)).toMatch(/global-metadata\.dat/i);
+
+    // 5. cleanUnhook removes BepInEx/winhttp.dll while preserving game's own changelog.txt!
+    fs.writeFileSync(path.join(gameDir, 'winhttp.dll'), 'doorstop');
+    fs.writeFileSync(
+      path.join(gameDir, 'unitrans_manifest.json'),
+      JSON.stringify({ installedAt: '', backend: 'il2cpp', arch: 'x64', installedBepInEx: true, addedPaths: ['winhttp.dll', 'BepInEx/core/BepInEx.Core.dll'] }),
+      'utf-8'
+    );
+    launcher.cleanUnhook(profile);
+    expect(fs.existsSync(path.join(gameDir, 'winhttp.dll'))).toBe(false);
+    expect(fs.existsSync(path.join(gameDir, 'BepInEx'))).toBe(false);
+    expect(fs.existsSync(path.join(gameDir, 'changelog.txt'))).toBe(true);
   });
 });

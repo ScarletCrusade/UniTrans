@@ -84,6 +84,35 @@ export function readUnityAppInfo(dataDir: string): { companyName: string; produc
   }
 }
 
+/**
+ * Checks whether a Unity IL2CPP game's global-metadata.dat is encrypted/obfuscated on disk.
+ * Standard unencrypted Unity IL2CPP metadata ALWAYS starts with little-endian magic 0xFAB11BAF
+ * (bytes AF 1B B1 FA) and a valid metadata format version (16..64).
+ */
+export function detectEncryptedIl2CppMetadata(dataDir: string): boolean {
+  if (!dataDir) return false;
+  const metaPath = path.join(dataDir, 'il2cpp_data', 'Metadata', 'global-metadata.dat');
+  if (!fs.existsSync(metaPath)) return false;
+  try {
+    const fd = fs.openSync(metaPath, 'r');
+    try {
+      const buf = Buffer.alloc(8);
+      const bytesRead = fs.readSync(fd, buf, 0, 8, 0);
+      if (bytesRead < 8) return true;
+      const magic = buf.readUInt32LE(0);
+      const version = buf.readInt32LE(4);
+      // Standard Unity IL2CPP magic is 0xFAB11BAF; any other header means encrypted/obfuscated metadata
+      if (magic !== 0xfab11baf) return true;
+      if (version < 16 || version > 64) return true;
+      return false;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 export function detectUnityGame(exePath: string): UnityDetectionResult {
   const normalizedExe = path.resolve(exePath);
   const gameDir = path.dirname(normalizedExe);
@@ -165,6 +194,14 @@ export function detectUnityGame(exePath: string): UnityDetectionResult {
     );
   }
 
+  const hasEncryptedMetadata = backend === 'il2cpp' && hasDataDir ? detectEncryptedIl2CppMetadata(dataDir) : false;
+
+  if (hasEncryptedMetadata) {
+    notes.push(
+      'Cảnh báo: File global-metadata.dat của game này đã bị mã hóa (Anti-Mod / Anti-Tamper). BepInEx 6 IL2CPP không thể tạo interop assembly cho game mã hóa metadata.'
+    );
+  }
+
   return {
     isUnity,
     exePath: normalizedExe,
@@ -180,6 +217,7 @@ export function detectUnityGame(exePath: string): UnityDetectionResult {
     hasExistingBepInEx,
     hasUniTransPlugin,
     hasXUnityConflict,
+    hasEncryptedMetadata,
     notes,
   };
 }

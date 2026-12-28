@@ -27,6 +27,7 @@ export interface UnityDetectionResult {
   hasExistingBepInEx: boolean;
   hasUniTransPlugin: boolean;
   hasXUnityConflict: boolean;
+  hasEncryptedMetadata?: boolean;
   notes: string[];
 }
 
@@ -57,6 +58,7 @@ export interface UnityGameProfile {
   hasExistingBepInEx: boolean;
   hasUniTransPlugin: boolean;
   hasXUnityConflict: boolean;
+  hasEncryptedMetadata?: boolean;
   steamAppId?: string;
   lastPlayed?: string;
   addedAt: string;

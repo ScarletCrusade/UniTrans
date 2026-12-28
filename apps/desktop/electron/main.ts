@@ -8,7 +8,7 @@ import {
   TranslationProviderId,
   UnityGameProfile,
 } from '../shared/types';
-import { detectUnityGame } from './services/unityDetector';
+import { detectEncryptedIl2CppMetadata, detectUnityGame } from './services/unityDetector';
 import { ProfileStore } from './services/profileStore';
 import {
   exportMToolManualTransJson,
@@ -163,9 +163,11 @@ function registerIpcHandlers(): void {
         fs.existsSync(path.join(g.gameDir, 'BepInEx', 'plugins', 'UniTrans', 'UniTrans.IL2CPP.dll')) ||
         fs.existsSync(path.join(g.gameDir, 'unitrans_manifest.json'));
       const hasBep = fs.existsSync(path.join(g.gameDir, 'BepInEx'));
-      if (g.hasUniTransPlugin !== hasPlugin || g.hasExistingBepInEx !== hasBep) {
+      const hasEncMeta = g.backend === 'il2cpp' && Boolean(g.dataDir) ? detectEncryptedIl2CppMetadata(g.dataDir) : false;
+      if (g.hasUniTransPlugin !== hasPlugin || g.hasExistingBepInEx !== hasBep || Boolean(g.hasEncryptedMetadata) !== hasEncMeta) {
         g.hasUniTransPlugin = hasPlugin;
         g.hasExistingBepInEx = hasBep;
+        g.hasEncryptedMetadata = hasEncMeta;
         dirty = true;
       }
     }
@@ -229,6 +231,7 @@ function registerIpcHandlers(): void {
         hasExistingBepInEx: true,
         hasUniTransPlugin: true,
         hasXUnityConflict: det.hasXUnityConflict,
+        hasEncryptedMetadata: det.hasEncryptedMetadata,
         steamAppId: cand.steamAppId,
         addedAt: new Date().toISOString(),
         runtimeConfig: {
@@ -327,6 +330,7 @@ function registerIpcHandlers(): void {
       hasExistingBepInEx: det.hasExistingBepInEx,
       hasUniTransPlugin: det.hasUniTransPlugin,
       hasXUnityConflict: det.hasXUnityConflict,
+      hasEncryptedMetadata: det.hasEncryptedMetadata,
       steamAppId: resolvedSteamAppId,
       addedAt: new Date().toISOString(),
       runtimeConfig: {
@@ -346,12 +350,29 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('games:update', (_ev, profile: UnityGameProfile) => {
-    const games = store.upsertGame(profile);
-    launcher.syncUnmosaicFlagOnDisk(profile, Boolean(profile.runtimeConfig.unmosaicEnabled));
-    // Push live runtime config update if game is currently running
-    bridge.sendOneWay(profile.id, {
+    const settings = store.getSettings();
+    const activeSource = settings.sourceLang || profile.runtimeConfig.sourceLang || 'ja';
+    const activeTarget = settings.targetLang || profile.runtimeConfig.targetLang || 'vi';
+    const syncedProfile: UnityGameProfile = {
+      ...profile,
+      runtimeConfig: {
+        ...profile.runtimeConfig,
+        sourceLang: activeSource,
+        targetLang: activeTarget,
+        translateNonJapanese: activeSource !== 'ja' || profile.runtimeConfig.translateNonJapanese,
+      },
+    };
+    const games = store.upsertGame(syncedProfile);
+    launcher.syncRuntimeConfigOnDisk(syncedProfile, settings);
+    // Push live runtime config update if game is currently running (never push stale targetLang!)
+    bridge.sendOneWay(syncedProfile.id, {
       type: 'set_config',
-      ...profile.runtimeConfig,
+      translationEnabled: syncedProfile.runtimeConfig.translationEnabled,
+      autoResizeUi: syncedProfile.runtimeConfig.autoResizeUi,
+      forceFontOverride: syncedProfile.runtimeConfig.forceFontOverride,
+      unmosaicEnabled: Boolean(syncedProfile.runtimeConfig.unmosaicEnabled),
+      fontOverrideName: syncedProfile.runtimeConfig.fontOverrideName,
+      fontScale: syncedProfile.runtimeConfig.fontScale,
     });
     return games;
   });
@@ -512,7 +533,17 @@ function registerIpcHandlers(): void {
       }
     }
 
-    const launchRes = launcher.launchGame(game);
+    const launchRes = launcher.launchGame(game, (exitCode) => {
+      if (!bridge.getSession(game.id)?.connected) {
+        const diag = launcher.diagnoseBepInExLaunchFailure(game.gameDir);
+        broadcast('app:log', {
+          time: new Date().toISOString(),
+          message: diag
+            ? `[Launch Diagnostic] ${game.name} exited (code ${exitCode ?? 'unknown'}): ${diag}`
+            : `[Launch] ${game.name} exited (code ${exitCode ?? 'unknown'}) before connecting to IPC.`,
+        });
+      }
+    });
     return { ok: true, pid: launchRes.pid, launchMode: 'direct', games: store.getGames() };
   });
 

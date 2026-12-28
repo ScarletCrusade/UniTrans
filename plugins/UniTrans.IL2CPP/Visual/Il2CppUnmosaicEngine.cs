@@ -29,11 +29,31 @@ namespace UniTrans.IL2CPP.Visual
             public float OriginalValue;
         }
 
+        private sealed class SavedMatColor
+        {
+            public object Material;
+            public string Property;
+            public object OriginalColor;
+        }
+
+        private sealed class SavedMatKeyword
+        {
+            public object Material;
+            public string Keyword;
+        }
+
+        private sealed class SavedRenderFeature
+        {
+            public object Target;
+            public MethodInfo SetActiveMethod;
+            public PropertyInfo ActiveProp;
+            public bool OriginalActive;
+        }
+
         private sealed class SavedBoolFlag
         {
             public object Target;
             public PropertyInfo Property;
-            public FieldInfo Field;
             public bool OriginalValue;
         }
 
@@ -42,18 +62,36 @@ namespace UniTrans.IL2CPP.Visual
 
         private readonly Dictionary<int, SavedEnabledObj> _disabledRenderers = new Dictionary<int, SavedEnabledObj>();
         private readonly Dictionary<int, SavedEnabledObj> _disabledBehaviours = new Dictionary<int, SavedEnabledObj>();
+        private readonly Dictionary<int, SavedRenderFeature> _disabledRenderFeatures = new Dictionary<int, SavedRenderFeature>();
         private readonly Dictionary<string, SavedMatFloat> _modifiedMatFloats = new Dictionary<string, SavedMatFloat>();
+        private readonly Dictionary<string, SavedMatColor> _modifiedMatColors = new Dictionary<string, SavedMatColor>();
+        private readonly Dictionary<string, SavedMatKeyword> _disabledKeywords = new Dictionary<string, SavedMatKeyword>();
+        private readonly Dictionary<string, float> _modifiedGlobalFloats = new Dictionary<string, float>();
         private readonly Dictionary<string, SavedBoolFlag> _modifiedFlags = new Dictionary<string, SavedBoolFlag>();
         private readonly List<string> _recentSamples = new List<string>();
 
         private Type _rendererType;
         private Type _uiGraphicType;
+        private Type _shaderType;
+        private Type _projectorType;
+        private Type _decalProjectorType;
+        private Type _urpFeatureType;
+        private Type _volumeCompType;
+        private Type _ppv2EffectType;
+        private MethodInfo _shaderGetGlobalFloat;
+        private MethodInfo _shaderSetGlobalFloat;
         private bool _typesResolved;
+        private long _lastFlagSweepMs;
+        private long _lastFeatureSweepMs;
 
         public int AffectedCount =>
             _disabledRenderers.Count +
             _disabledBehaviours.Count +
+            _disabledRenderFeatures.Count +
             _modifiedMatFloats.Count +
+            _modifiedMatColors.Count +
+            _disabledKeywords.Count +
+            _modifiedGlobalFloats.Count +
             _modifiedFlags.Count;
 
         public Il2CppUnmosaicEngine(IRuntimeBridge bridge, Action<string> log = null)
@@ -68,6 +106,17 @@ namespace UniTrans.IL2CPP.Visual
             _typesResolved = true;
             _rendererType = Il2CppTypeLookup.Find("UnityEngine.Renderer");
             _uiGraphicType = Il2CppTypeLookup.Find("UnityEngine.UI.Graphic");
+            _shaderType = Il2CppTypeLookup.Find("UnityEngine.Shader");
+            _projectorType = Il2CppTypeLookup.Find("UnityEngine.Projector");
+            _decalProjectorType = Il2CppTypeLookup.Find("UnityEngine.Rendering.Universal.DecalProjector");
+            _urpFeatureType = Il2CppTypeLookup.Find("UnityEngine.Rendering.Universal.ScriptableRendererFeature");
+            _volumeCompType = Il2CppTypeLookup.Find("UnityEngine.Rendering.VolumeComponent");
+            _ppv2EffectType = Il2CppTypeLookup.Find("UnityEngine.Rendering.PostProcessing.PostProcessEffectSettings");
+            if (_shaderType != null)
+            {
+                _shaderGetGlobalFloat = _shaderType.GetMethod("GetGlobalFloat", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string) }, null);
+                _shaderSetGlobalFloat = _shaderType.GetMethod("SetGlobalFloat", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string), typeof(float) }, null);
+            }
         }
 
         public Dictionary<string, object> Sweep(bool logSummary = false)
@@ -173,6 +222,13 @@ namespace UniTrans.IL2CPP.Visual
                             if (Il2CppUnityHelper.IsUnityObjectAlive(mat) && IsMosaicMaterial(mat))
                                 match = true;
                         }
+                        if (!match)
+                        {
+                            var texProp = g.GetType().GetProperty("mainTexture", BindingFlags.Public | BindingFlags.Instance);
+                            var tex = texProp?.GetValue(g, null);
+                            if (Il2CppUnityHelper.IsUnityObjectAlive(tex) && UnmosaicMatcher.IsMosaicName(Il2CppUnityHelper.GetObjectName(tex)))
+                                match = true;
+                        }
 
                         if (match && enabledProp != null && enabledProp.CanWrite && (bool)enabledProp.GetValue(g, null))
                         {
@@ -190,6 +246,10 @@ namespace UniTrans.IL2CPP.Visual
                     catch { }
                 }
             }
+
+            // 2b. Scan Projectors & URP DecalProjectors
+            newly += SweepMosaicBehavioursOfType(_projectorType, "Projector");
+            newly += SweepMosaicBehavioursOfType(_decalProjectorType, "Decal");
 
             // 3. Scan Post-Process / Camera Mosaic Behaviours
             var mbType = Il2CppUnityHelper.MonoBehaviourType;
@@ -231,13 +291,28 @@ namespace UniTrans.IL2CPP.Visual
                 }
             }
 
-            // 4. Scan safe unambiguous boolean mosaic/censor flags
-            newly += SweepBooleanCensorFlags();
+            // 4. Neutralize global mosaic shader float uniforms
+            newly += SweepGlobalMosaicShaderFloats();
+
+            // 5. Scan URP ScriptableRendererFeatures & VolumeComponents (throttled every 3s)
+            long nowMs = Environment.TickCount64;
+            if (logSummary || _lastFeatureSweepMs == 0 || (nowMs - _lastFeatureSweepMs) >= 3000)
+            {
+                _lastFeatureSweepMs = nowMs;
+                newly += SweepRenderFeaturesAndVolumes();
+            }
+
+            // 6. Scan safe unambiguous boolean mosaic/censor flags (throttled every 4s for low CPU)
+            if (logSummary || _lastFlagSweepMs == 0 || (nowMs - _lastFlagSweepMs) >= 4000)
+            {
+                _lastFlagSweepMs = nowMs;
+                newly += SweepBooleanCensorFlags();
+            }
 
             int total = AffectedCount;
             if (logSummary || total != prevTotal)
             {
-                _log?.Invoke($"[IL2CPP Unmosaic] Active sweep: total={total} (renderers={_disabledRenderers.Count}, scripts/ui={_disabledBehaviours.Count}, matProps={_modifiedMatFloats.Count}, flags={_modifiedFlags.Count})");
+                _log?.Invoke($"[IL2CPP Unmosaic] Active sweep: total={total} (renderers={_disabledRenderers.Count}, scripts/ui/urp={_disabledBehaviours.Count + _disabledRenderFeatures.Count}, mat/shader={_modifiedMatFloats.Count + _modifiedMatColors.Count + _disabledKeywords.Count + _modifiedGlobalFloats.Count}, flags={_modifiedFlags.Count})");
             }
 
             var sampleObjs = new List<object>();
@@ -249,8 +324,8 @@ namespace UniTrans.IL2CPP.Visual
                 ["affectedCount"] = total,
                 ["newlyAffected"] = newly,
                 ["renderers"] = _disabledRenderers.Count,
-                ["behaviours"] = _disabledBehaviours.Count,
-                ["materials"] = _modifiedMatFloats.Count,
+                ["behaviours"] = _disabledBehaviours.Count + _disabledRenderFeatures.Count,
+                ["materials"] = _modifiedMatFloats.Count + _modifiedMatColors.Count + _disabledKeywords.Count + _modifiedGlobalFloats.Count,
                 ["flags"] = _modifiedFlags.Count,
                 ["samples"] = sampleObjs
             };
@@ -303,6 +378,67 @@ namespace UniTrans.IL2CPP.Visual
             }
             _modifiedMatFloats.Clear();
 
+            foreach (var kv in _modifiedMatColors)
+            {
+                try
+                {
+                    if (Il2CppUnityHelper.IsUnityObjectAlive(kv.Value.Material) && kv.Value.OriginalColor != null)
+                    {
+                        var setColor = kv.Value.Material.GetType().GetMethod("SetColor", new[] { typeof(string), kv.Value.OriginalColor.GetType() });
+                        setColor?.Invoke(kv.Value.Material, new object[] { kv.Value.Property, kv.Value.OriginalColor });
+                        restored++;
+                    }
+                }
+                catch { }
+            }
+            _modifiedMatColors.Clear();
+
+            foreach (var kv in _disabledKeywords)
+            {
+                try
+                {
+                    if (Il2CppUnityHelper.IsUnityObjectAlive(kv.Value.Material))
+                    {
+                        var enableKw = kv.Value.Material.GetType().GetMethod("EnableKeyword", new[] { typeof(string) });
+                        enableKw?.Invoke(kv.Value.Material, new object[] { kv.Value.Keyword });
+                        restored++;
+                    }
+                }
+                catch { }
+            }
+            _disabledKeywords.Clear();
+
+            if (_shaderSetGlobalFloat != null)
+            {
+                foreach (var kv in _modifiedGlobalFloats)
+                {
+                    try
+                    {
+                        _shaderSetGlobalFloat.Invoke(null, new object[] { kv.Key, kv.Value });
+                        restored++;
+                    }
+                    catch { }
+                }
+            }
+            _modifiedGlobalFloats.Clear();
+
+            foreach (var kv in _disabledRenderFeatures)
+            {
+                try
+                {
+                    if (Il2CppUnityHelper.IsUnityObjectAlive(kv.Value.Target))
+                    {
+                        if (kv.Value.SetActiveMethod != null)
+                            kv.Value.SetActiveMethod.Invoke(kv.Value.Target, new object[] { kv.Value.OriginalActive });
+                        else if (kv.Value.ActiveProp != null && kv.Value.ActiveProp.CanWrite)
+                            kv.Value.ActiveProp.SetValue(kv.Value.Target, kv.Value.OriginalActive, null);
+                        restored++;
+                    }
+                }
+                catch { }
+            }
+            _disabledRenderFeatures.Clear();
+
             foreach (var kv in _modifiedFlags)
             {
                 try
@@ -312,16 +448,13 @@ namespace UniTrans.IL2CPP.Visual
                         kv.Value.Property.SetValue(kv.Value.Target, kv.Value.OriginalValue, null);
                         restored++;
                     }
-                    else if (kv.Value.Field != null)
-                    {
-                        kv.Value.Field.SetValue(kv.Value.Target, kv.Value.OriginalValue);
-                        restored++;
-                    }
                 }
                 catch { }
             }
             _modifiedFlags.Clear();
             _recentSamples.Clear();
+            _lastFlagSweepMs = 0;
+            _lastFeatureSweepMs = 0;
 
             if (restored > 0)
                 _log?.Invoke($"[IL2CPP Unmosaic] Disabled — restored {restored} original items.");
@@ -376,6 +509,14 @@ namespace UniTrans.IL2CPP.Visual
                     string shaderName = Il2CppUnityHelper.GetObjectName(shader);
                     if (UnmosaicMatcher.IsMosaicShaderName(shaderName)) return true;
                 }
+
+                var texProp = mat.GetType().GetProperty("mainTexture", BindingFlags.Public | BindingFlags.Instance);
+                var tex = texProp?.GetValue(mat, null);
+                if (Il2CppUnityHelper.IsUnityObjectAlive(tex))
+                {
+                    string texName = Il2CppUnityHelper.GetObjectName(tex);
+                    if (UnmosaicMatcher.IsMosaicName(texName)) return true;
+                }
             }
             catch { }
             return false;
@@ -390,30 +531,231 @@ namespace UniTrans.IL2CPP.Visual
                 var hasProp = t.GetMethod("HasProperty", new[] { typeof(string) });
                 var getFloat = t.GetMethod("GetFloat", new[] { typeof(string) });
                 var setFloat = t.GetMethod("SetFloat", new[] { typeof(string), typeof(float) });
-                if (hasProp == null || getFloat == null || setFloat == null) return false;
-
                 int matId = Il2CppUnityHelper.GetInstanceId(mat);
-                for (int i = 0; i < UnmosaicMatcher.SafeZeroFloatProperties.Length; i++)
+
+                if (hasProp != null && getFloat != null && setFloat != null)
                 {
-                    string prop = UnmosaicMatcher.SafeZeroFloatProperties[i];
-                    try
+                    for (int i = 0; i < UnmosaicMatcher.SafeZeroFloatProperties.Length; i++)
                     {
-                        if (!(bool)hasProp.Invoke(mat, new object[] { prop })) continue;
-                        float cur = Convert.ToSingle(getFloat.Invoke(mat, new object[] { prop }));
-                        if (Math.Abs(cur) > 0.0001f)
+                        string prop = UnmosaicMatcher.SafeZeroFloatProperties[i];
+                        try
                         {
-                            string key = matId + ":" + prop;
-                            if (!_modifiedMatFloats.ContainsKey(key))
-                                _modifiedMatFloats[key] = new SavedMatFloat { Material = mat, Property = prop, OriginalValue = cur };
-                            setFloat.Invoke(mat, new object[] { prop, 0f });
-                            changed = true;
+                            if (!(bool)hasProp.Invoke(mat, new object[] { prop })) continue;
+                            float cur = Convert.ToSingle(getFloat.Invoke(mat, new object[] { prop }));
+                            if (Math.Abs(cur) > 0.0001f)
+                            {
+                                string key = matId + ":" + prop;
+                                if (!_modifiedMatFloats.ContainsKey(key))
+                                    _modifiedMatFloats[key] = new SavedMatFloat { Material = mat, Property = prop, OriginalValue = cur };
+                                setFloat.Invoke(mat, new object[] { prop, 0f });
+                                changed = true;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
+                // Disable mosaic/censor shader keywords if active on this material
+                var isKwEnabled = t.GetMethod("IsKeywordEnabled", new[] { typeof(string) });
+                var disableKw = t.GetMethod("DisableKeyword", new[] { typeof(string) });
+                if (isKwEnabled != null && disableKw != null)
+                {
+                    for (int i = 0; i < UnmosaicMatcher.SafeDisableShaderKeywords.Length; i++)
+                    {
+                        string kw = UnmosaicMatcher.SafeDisableShaderKeywords[i];
+                        try
+                        {
+                            if ((bool)isKwEnabled.Invoke(mat, new object[] { kw }))
+                            {
+                                string key = matId + ":KW:" + kw;
+                                if (!_disabledKeywords.ContainsKey(key))
+                                    _disabledKeywords[key] = new SavedMatKeyword { Material = mat, Keyword = kw };
+                                disableKw.Invoke(mat, new object[] { kw });
+                                changed = true;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
+                // If no float/keyword parameter matched, fade mosaic material alpha to 0 (matching Mono parity)
+                if (!changed && hasProp != null)
+                {
+                    var getColor = t.GetMethod("GetColor", new[] { typeof(string) });
+                    if (getColor != null)
+                    {
+                        var colorType = getColor.ReturnType;
+                        var setColor = t.GetMethod("SetColor", new[] { typeof(string), colorType });
+                        var aField = colorType.GetField("a", BindingFlags.Public | BindingFlags.Instance);
+                        if (setColor != null && aField != null)
+                        {
+                            for (int i = 0; i < UnmosaicMatcher.SafeAlphaColorProperties.Length; i++)
+                            {
+                                string prop = UnmosaicMatcher.SafeAlphaColorProperties[i];
+                                try
+                                {
+                                    if (!(bool)hasProp.Invoke(mat, new object[] { prop })) continue;
+                                    var origCol = getColor.Invoke(mat, new object[] { prop });
+                                    if (origCol == null) continue;
+                                    float alpha = Convert.ToSingle(aField.GetValue(origCol));
+                                    if (alpha > 0.001f)
+                                    {
+                                        string key = matId + ":" + prop;
+                                        if (!_modifiedMatColors.ContainsKey(key))
+                                            _modifiedMatColors[key] = new SavedMatColor { Material = mat, Property = prop, OriginalColor = origCol };
+                                        // Clone boxed struct before mutating alpha to 0
+                                        var newCol = getColor.Invoke(mat, new object[] { prop });
+                                        aField.SetValue(newCol, 0f);
+                                        setColor.Invoke(mat, new object[] { prop, newCol });
+                                        changed = true;
+                                    }
+                                }
+                                catch { }
+                            }
                         }
                     }
-                    catch { }
                 }
             }
             catch { }
             return changed;
+        }
+
+        private int SweepGlobalMosaicShaderFloats()
+        {
+            if (_shaderGetGlobalFloat == null || _shaderSetGlobalFloat == null) return 0;
+            int hits = 0;
+            for (int i = 0; i < UnmosaicMatcher.SafeGlobalZeroFloatProperties.Length; i++)
+            {
+                string prop = UnmosaicMatcher.SafeGlobalZeroFloatProperties[i];
+                try
+                {
+                    float cur = Convert.ToSingle(_shaderGetGlobalFloat.Invoke(null, new object[] { prop }));
+                    if (Math.Abs(cur) > 0.0001f)
+                    {
+                        if (!_modifiedGlobalFloats.ContainsKey(prop))
+                            _modifiedGlobalFloats[prop] = cur;
+                        _shaderSetGlobalFloat.Invoke(null, new object[] { prop, 0f });
+                        hits++;
+                        RecordSample($"GlobalShader:{prop}");
+                    }
+                }
+                catch { }
+            }
+            return hits;
+        }
+
+        private int SweepMosaicBehavioursOfType(Type compType, string label)
+        {
+            if (compType == null) return 0;
+            int hits = 0;
+            var found = Il2CppUnityHelper.FindObjectsOfType(compType, useResources: false);
+            for (int i = 0; i < found.Length; i++)
+            {
+                var b = Il2CppUnityHelper.TryCastProxy(found[i], compType) ?? found[i];
+                if (!Il2CppUnityHelper.IsUnityObjectAlive(b)) continue;
+                try
+                {
+                    int id = Il2CppUnityHelper.GetInstanceId(b);
+                    var enabledProp = b.GetType().GetProperty("enabled", BindingFlags.Public | BindingFlags.Instance);
+                    if (_disabledBehaviours.ContainsKey(id))
+                    {
+                        if (enabledProp != null && enabledProp.CanWrite && (bool)enabledProp.GetValue(b, null))
+                            enabledProp.SetValue(b, false, null);
+                        continue;
+                    }
+
+                    string goName = GetGameObjectName(b);
+                    bool match = UnmosaicMatcher.IsMosaicName(goName) && !UnmosaicMatcher.IsProtectedBodyOrContainer(goName);
+                    if (!match)
+                    {
+                        var matProp = b.GetType().GetProperty("material", BindingFlags.Public | BindingFlags.Instance);
+                        var mat = matProp?.GetValue(b, null);
+                        if (Il2CppUnityHelper.IsUnityObjectAlive(mat) && IsMosaicMaterial(mat))
+                            match = true;
+                    }
+
+                    if (match && enabledProp != null && enabledProp.CanWrite && (bool)enabledProp.GetValue(b, null))
+                    {
+                        _disabledBehaviours[id] = new SavedEnabledObj
+                        {
+                            Target = b,
+                            EnabledProp = enabledProp,
+                            OriginalEnabled = true
+                        };
+                        enabledProp.SetValue(b, false, null);
+                        hits++;
+                        RecordSample($"{label}:{goName}");
+                    }
+                }
+                catch { }
+            }
+            return hits;
+        }
+
+        private int SweepRenderFeaturesAndVolumes()
+        {
+            int hits = 0;
+            hits += SweepRenderFeatureType(_urpFeatureType, "URPFeature");
+            hits += SweepRenderFeatureType(_volumeCompType, "Volume");
+            hits += SweepRenderFeatureType(_ppv2EffectType, "PostProcess");
+            return hits;
+        }
+
+        private int SweepRenderFeatureType(Type targetType, string label)
+        {
+            if (targetType == null) return 0;
+            int hits = 0;
+            var found = Il2CppUnityHelper.FindObjectsOfType(targetType, useResources: true);
+            for (int i = 0; i < found.Length; i++)
+            {
+                var obj = Il2CppUnityHelper.TryCastProxy(found[i], targetType) ?? found[i];
+                if (!Il2CppUnityHelper.IsUnityObjectAlive(obj)) continue;
+                try
+                {
+                    var t = obj.GetType();
+                    string objName = Il2CppUnityHelper.GetObjectName(obj);
+                    if (!UnmosaicMatcher.IsMosaicName(t.Name) && !UnmosaicMatcher.IsMosaicName(objName))
+                        continue;
+
+                    int id = Il2CppUnityHelper.GetInstanceId(obj);
+                    if (_disabledRenderFeatures.TryGetValue(id, out var saved))
+                    {
+                        if (saved.SetActiveMethod != null) saved.SetActiveMethod.Invoke(obj, new object[] { false });
+                        else if (saved.ActiveProp != null && saved.ActiveProp.CanWrite) saved.ActiveProp.SetValue(obj, false, null);
+                        continue;
+                    }
+
+                    var setActive = t.GetMethod("SetActive", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(bool) }, null);
+                    var isActiveProp = t.GetProperty("isActive", BindingFlags.Public | BindingFlags.Instance);
+                    var activeProp = t.GetProperty("active", BindingFlags.Public | BindingFlags.Instance);
+
+                    if (setActive != null)
+                    {
+                        bool cur = isActiveProp != null && isActiveProp.PropertyType == typeof(bool)
+                            ? (bool)isActiveProp.GetValue(obj, null)
+                            : true;
+                        if (cur)
+                        {
+                            _disabledRenderFeatures[id] = new SavedRenderFeature { Target = obj, SetActiveMethod = setActive, OriginalActive = true };
+                            setActive.Invoke(obj, new object[] { false });
+                            hits++;
+                            RecordSample($"{label}:{t.Name}");
+                        }
+                    }
+                    else if (activeProp != null && activeProp.PropertyType == typeof(bool) && activeProp.CanRead && activeProp.CanWrite)
+                    {
+                        if ((bool)activeProp.GetValue(obj, null))
+                        {
+                            _disabledRenderFeatures[id] = new SavedRenderFeature { Target = obj, ActiveProp = activeProp, OriginalActive = true };
+                            activeProp.SetValue(obj, false, null);
+                            hits++;
+                            RecordSample($"{label}:{t.Name}");
+                        }
+                    }
+                }
+                catch { }
+            }
+            return hits;
         }
 
         private int SweepBooleanCensorFlags()
@@ -481,10 +823,25 @@ namespace UniTrans.IL2CPP.Visual
                 if (!Il2CppUnityHelper.IsUnityObjectAlive(kv.Value.Target)) (deadB ??= new List<int>()).Add(kv.Key);
             if (deadB != null) foreach (var id in deadB) _disabledBehaviours.Remove(id);
 
+            List<int> deadF = null;
+            foreach (var kv in _disabledRenderFeatures)
+                if (!Il2CppUnityHelper.IsUnityObjectAlive(kv.Value.Target)) (deadF ??= new List<int>()).Add(kv.Key);
+            if (deadF != null) foreach (var id in deadF) _disabledRenderFeatures.Remove(id);
+
             List<string> deadM = null;
             foreach (var kv in _modifiedMatFloats)
                 if (!Il2CppUnityHelper.IsUnityObjectAlive(kv.Value.Material)) (deadM ??= new List<string>()).Add(kv.Key);
             if (deadM != null) foreach (var k in deadM) _modifiedMatFloats.Remove(k);
+
+            List<string> deadMc = null;
+            foreach (var kv in _modifiedMatColors)
+                if (!Il2CppUnityHelper.IsUnityObjectAlive(kv.Value.Material)) (deadMc ??= new List<string>()).Add(kv.Key);
+            if (deadMc != null) foreach (var k in deadMc) _modifiedMatColors.Remove(k);
+
+            List<string> deadKw = null;
+            foreach (var kv in _disabledKeywords)
+                if (!Il2CppUnityHelper.IsUnityObjectAlive(kv.Value.Material)) (deadKw ??= new List<string>()).Add(kv.Key);
+            if (deadKw != null) foreach (var k in deadKw) _disabledKeywords.Remove(k);
         }
 
         private void RecordSample(string sample)

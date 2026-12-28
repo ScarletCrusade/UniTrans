@@ -577,6 +577,13 @@ export const LibraryPage: React.FC<Props> = ({
                         </div>
                       )}
 
+                      {game.hasEncryptedMetadata && (
+                        <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-rose-500/45 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-200">
+                          <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+                          <span>{t('encryptedMetadataWarning')}</span>
+                        </div>
+                      )}
+
                       <div
                         className="mt-3 flex flex-wrap items-center gap-4 text-xs text-slate-300"
                         onClick={(e) => e.stopPropagation()}
@@ -737,7 +744,7 @@ export const LibraryPage: React.FC<Props> = ({
                         <FolderOpen className="h-4 w-4" />
                       </button>
 
-                      {game.hasUniTransPlugin && (
+                      {(game.hasUniTransPlugin || (game.hasEncryptedMetadata && game.hasExistingBepInEx)) && (
                         <button
                           disabled={isBusy}
                           onClick={() => handleCleanUnhook(game)}

@@ -2,8 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
 import AdmZip from 'adm-zip';
-import { RuntimeStatusInfo, UnityBackend, CpuArch, UnityGameProfile } from '../../shared/types';
+import { AppSettings, RuntimeStatusInfo, UnityBackend, CpuArch, UnityGameProfile } from '../../shared/types';
 import { ProfileStore } from './profileStore';
+import { detectEncryptedIl2CppMetadata } from './unityDetector';
 
 interface ManifestRecord {
   installedAt: string;
@@ -112,6 +113,15 @@ export class GameLauncherService {
     const backend: 'mono' | 'il2cpp' = game.backend === 'il2cpp' ? 'il2cpp' : 'mono';
     const arch: 'x64' | 'x86' = game.arch === 'x86' ? 'x86' : 'x64';
     const gameDir = game.gameDir;
+
+    // Pre-flight safety check: encrypted IL2CPP global-metadata.dat breaks BepInEx 6 Cpp2IL
+    // and can trigger built-in AntiTamperChecker exits if winhttp.dll / BepInEx is injected.
+    if (backend === 'il2cpp' && detectEncryptedIl2CppMetadata(game.dataDir)) {
+      throw new Error(
+        `Game "${game.name}" mã hóa file global-metadata.dat (Anti-Mod / Anti-Tamper). BepInEx 6 IL2CPP không thể hook game này và có thể làm game tự thoát. Hãy bấm "Gỡ Hook" nếu trước đó đã cài BepInEx.`
+      );
+    }
+
     const manifestPath = path.join(gameDir, 'unitrans_manifest.json');
 
     const addedPaths: string[] = [];
@@ -269,15 +279,78 @@ export class GameLauncherService {
     }
   }
 
-  public launchGame(game: UnityGameProfile): { pid: number; launchMode: 'direct' } {
+  public syncRuntimeConfigOnDisk(game: UnityGameProfile, settings: AppSettings): boolean {
+    const cfgPath = path.join(game.gameDir, 'BepInEx', 'plugins', 'UniTrans', 'unitrans_runtime.json');
+    if (!fs.existsSync(cfgPath)) return false;
+    try {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      const activeSource = settings.sourceLang || game.runtimeConfig.sourceLang || 'ja';
+      const activeTarget = settings.targetLang || game.runtimeConfig.targetLang || 'vi';
+      cfg.sourceLang = activeSource;
+      cfg.targetLang = activeTarget;
+      cfg.translateNonJapanese = activeSource !== 'ja' || game.runtimeConfig.translateNonJapanese;
+      cfg.translationEnabled = game.runtimeConfig.translationEnabled;
+      cfg.autoResizeUi = game.runtimeConfig.autoResizeUi;
+      cfg.forceFontOverride = game.runtimeConfig.forceFontOverride;
+      cfg.unmosaicEnabled = Boolean(game.runtimeConfig.unmosaicEnabled);
+      cfg.fontOverrideName = game.runtimeConfig.fontOverrideName || 'Segoe UI';
+      cfg.fontScale = game.runtimeConfig.fontScale || 1.0;
+      cfg.localCachePath = this.store.getFlatCachePath(game.id, activeTarget);
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf-8');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public diagnoseBepInExLaunchFailure(gameDir: string): string | null {
+    const outLog = path.join(gameDir, 'BepInEx', 'LogOutput.log');
+    const errLog = path.join(gameDir, 'BepInEx', 'ErrorLog.log');
+    let text = '';
+    try {
+      if (fs.existsSync(outLog)) text += fs.readFileSync(outLog, 'utf-8');
+      if (fs.existsSync(errLog)) text += '\n' + fs.readFileSync(errLog, 'utf-8');
+    } catch {
+      return null;
+    }
+    if (!text) return null;
+
+    if (/Invalid or corrupt metadata|magic number check failed/i.test(text)) {
+      return 'BepInEx 6 báo lỗi giải mã global-metadata.dat (game mã hóa metadata / Anti-Mod). Hãy bấm "Gỡ Hook" để trả game về nguyên gốc.';
+    }
+    if (/AccessViolationException|GenericMethod_GetMethod_Hook/i.test(text)) {
+      return 'BepInEx IL2CPP gặp lỗi tương thích Unity runtime (AccessViolation). Hãy kiểm tra phiên bản BepInEx trong thư mục game.';
+    }
+    if (/Unable to execute IL2CPP chainloader|Could not load file or assembly 'UnityEngine\.CoreModule'/i.test(text)) {
+      return 'BepInEx IL2CPP không thể khởi chạy Chainloader (thiếu interop assemblies).';
+    }
+    const fatalMatch = text.match(/\[Fatal\s*:[^\]]+\]\s*(.+)/i);
+    if (fatalMatch) {
+      return `BepInEx Fatal: ${fatalMatch[1].trim()}`;
+    }
+    return null;
+  }
+
+  public launchGame(
+    game: UnityGameProfile,
+    onEarlyExit?: (code: number | null) => void
+  ): { pid: number; launchMode: 'direct' } {
     if (!fs.existsSync(game.exePath)) {
       throw new Error(`Không tìm thấy file game: ${game.exePath}`);
     }
+    const launchedAt = Date.now();
     const child = spawn(game.exePath, [], {
       cwd: game.gameDir,
       detached: true,
       stdio: 'ignore',
     });
+    if (onEarlyExit) {
+      child.once('exit', (code) => {
+        if (Date.now() - launchedAt <= 35000) {
+          onEarlyExit(code);
+        }
+      });
+    }
     child.unref();
 
     this.markGameLaunched(game.id);
@@ -303,15 +376,18 @@ export class GameLauncherService {
       try {
         const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as ManifestRecord;
         if (manifest.installedBepInEx) {
-          // Remove Doorstop & BepInEx files that UniTrans added
+          // Remove Doorstop & BepInEx files that UniTrans added (preserve game's own changelog.txt unless we added it!)
+          const addedSet = new Set((manifest.addedPaths || []).map((p) => p.replace(/\\/g, '/').toLowerCase()));
           const topCleanup = [
             'winhttp.dll',
             'doorstop_config.ini',
             '.doorstop_version',
-            'changelog.txt',
             'BepInEx',
             'dotnet',
           ];
+          if (addedSet.has('changelog.txt')) {
+            topCleanup.push('changelog.txt');
+          }
           for (const item of topCleanup) {
             const full = path.join(gameDir, item);
             if (fs.existsSync(full)) {
