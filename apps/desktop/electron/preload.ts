@@ -124,6 +124,19 @@ const api = {
   setPlayerPref: (gameId: string, key: string, valueType: 'int' | 'float' | 'string', value: string) =>
     ipcRenderer.invoke('playerprefs:set', gameId, key, valueType, value),
 
+  // Screen OCR + Transparent Overlay
+  getOcrState: () => ipcRenderer.invoke('ocr:get-state'),
+  listOcrLanguages: () => ipcRenderer.invoke('ocr:list-langs'),
+  saveOcrConfig: (patch: any) => ipcRenderer.invoke('ocr:save-config', patch),
+  setOcrActiveGame: (gameId: string) => ipcRenderer.invoke('ocr:set-active-game', gameId),
+  selectOcrRegion: () => ipcRenderer.invoke('ocr:select-region'),
+  setOcrPresetRegion: (preset: 'bottom_dialogue' | 'center' | 'full_bottom') =>
+    ipcRenderer.invoke('ocr:set-preset-region', preset),
+  captureOcrNow: () => ipcRenderer.invoke('ocr:capture-now'),
+  toggleOcrAuto: (enable?: boolean) => ipcRenderer.invoke('ocr:toggle-auto', enable),
+  toggleOcrOverlay: (visible?: boolean) => ipcRenderer.invoke('ocr:toggle-overlay', visible),
+  clearOcrHistory: () => ipcRenderer.invoke('ocr:clear-history'),
+
   // Settings
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (next: any) => ipcRenderer.invoke('settings:save', next),

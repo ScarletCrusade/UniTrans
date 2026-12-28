@@ -129,6 +129,58 @@ export type UiLanguage =
   | 'zh'
   | 'ja';
 
+export interface OcrRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scaleFactor?: number;
+  physX?: number;
+  physY?: number;
+  physWidth?: number;
+  physHeight?: number;
+}
+
+export interface OcrConfig {
+  ocrLang: string; // 'auto' or Windows BCP-47 tag like 'ja', 'en-US', 'zh-Hans-CN', 'ko'
+  region: OcrRegion | null;
+  intervalMs: number;
+  fontSize: number;
+  bgOpacity: number;
+  showOriginal: boolean;
+  clickThrough: boolean;
+  hideFromCapture: boolean;
+  overlayBounds?: { x: number; y: number; width: number; height: number } | null;
+}
+
+export interface OcrLanguageInfo {
+  tag: string;
+  displayName: string;
+}
+
+export interface OcrHistoryEntry {
+  id: string;
+  original: string;
+  translated: string;
+  ocrLang: string;
+  targetLang: string;
+  ocrMs: number;
+  translateMs: number;
+  timestamp: string;
+}
+
+export interface OcrStatusInfo {
+  autoRunning: boolean;
+  overlayVisible: boolean;
+  clickThrough: boolean;
+  region: OcrRegion | null;
+  activeOcrLang: string;
+  lastOriginal: string;
+  lastTranslated: string;
+  lastError: string;
+  scanCount: number;
+}
+
 export interface AppSettings {
   uiLanguage: UiLanguage;
   ipcPort: number;
@@ -139,6 +191,7 @@ export interface AppSettings {
   promptPreset: 'r18_vn_vi' | 'natural_vi' | 'natural_en' | 'literal' | 'custom';
   customPrompt: string;
   providers: Record<TranslationProviderId, ProviderConfig>;
+  ocr?: OcrConfig;
 }
 
 export interface TranslationEntry {

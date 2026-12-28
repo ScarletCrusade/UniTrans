@@ -6,6 +6,12 @@ import zlib from 'zlib';
 import net from 'net';
 import { detectEncryptedIl2CppMetadata, detectUnityGame } from '../electron/services/unityDetector';
 import {
+  cleanOcrText,
+  isSimilarOcrText,
+  resolveBestOcrLang,
+  ScreenOcrService,
+} from '../electron/services/screenOcrService';
+import {
   applyPreGlossary,
   buildLlmSystemPrompt,
   exportMToolManualTransJson,
@@ -1275,5 +1281,42 @@ describe('Persistent Data Storage, Legacy Auto-Migration & Hooked-Game Recovery'
     expect(fs.existsSync(path.join(gameDir, 'winhttp.dll'))).toBe(false);
     expect(fs.existsSync(path.join(gameDir, 'BepInEx'))).toBe(false);
     expect(fs.existsSync(path.join(gameDir, 'changelog.txt'))).toBe(true);
+  });
+});
+
+describe('Screen OCR Service (Windows Native WinRT OCR & Text Cleanup)', () => {
+  it('cleans CJK inter-character spaces from Windows OCR while preserving Latin spacing and fuzzy-deduplicating jitter', () => {
+    expect(cleanOcrText(['New Game / 涼 花 ち ゃ ん の 悩 み', '  次 へ 進 む  '], 'ja')).toBe(
+      'New Game / 涼花ちゃんの悩み\n次へ進む'
+    );
+    expect(cleanOcrText('Hello   world   from   game', 'en-US')).toBe('Hello world from game');
+
+    expect(isSimilarOcrText('涼花ちゃんの悩みは深いですね', '涼花ちゃんの悩みは深いですね')).toBe(true);
+    expect(isSimilarOcrText('涼花ちゃんの悩みは深いですね！', '涼花ちゃんの悩みは深いですね.')).toBe(true);
+    expect(isSimilarOcrText('おはようございます', 'こんばんは世界')).toBe(false);
+
+    const installed = [
+      { tag: 'en-US', displayName: 'English (United States)' },
+      { tag: 'ja', displayName: 'Japanese' },
+    ];
+    expect(resolveBestOcrLang('auto', 'ja', installed)).toBe('ja');
+    expect(resolveBestOcrLang('auto', 'en', installed)).toBe('en-US');
+    expect(resolveBestOcrLang('en-US', 'ja', installed)).toBe('en-US');
+    expect(resolveBestOcrLang('auto', 'auto', installed)).toBe('ja');
+  });
+
+  it('lists installed Windows OCR recognizer languages cleanly via persistent WinRT worker', async () => {
+    const dataDir = makeTempDir('unitrans-ocr-test-');
+    const store = new ProfileStore(dataDir);
+    const hub = new TranslationHub();
+    const ocr = new ScreenOcrService(store, hub);
+    try {
+      const langs = await ocr.listLanguages();
+      expect(Array.isArray(langs)).toBe(true);
+      expect(langs.length).toBeGreaterThan(0);
+      expect(langs[0].tag.length).toBeGreaterThan(0);
+    } finally {
+      ocr.dispose();
+    }
   });
 });

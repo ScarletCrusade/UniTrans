@@ -1,9 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, screen, shell } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import {
   AppSettings,
   GlossaryRule,
+  OcrConfig,
   TranslationEntry,
   TranslationProviderId,
   UnityGameProfile,
@@ -21,6 +22,8 @@ import { SaveInspectorService, scanGameAssetsForEs3Passwords } from './services/
 import { maskRichText, unmaskRichText } from './services/richTextMasker';
 import { detectSteamMetaForExe, scanSteamUnityGames } from './services/steamScanner';
 import { resolveGamePatchBrowseDir, UncensorPatchManager } from './services/uncensorPatchManager';
+import { ScreenOcrService } from './services/screenOcrService';
+import { OcrOverlayManager } from './services/ocrOverlayManager';
 import {
   collectLegacyDataDirs,
   migrateLegacyDataDirs,
@@ -59,6 +62,8 @@ const bridge = new BridgeServer(store, translationHub);
 const launcher = new GameLauncherService(store, REPO_ROOT, PACKAGED_PLUGINS_DIR);
 const saveInspector = new SaveInspectorService(store);
 const uncensorPatches = new UncensorPatchManager(store);
+const screenOcr = new ScreenOcrService(store, translationHub);
+const ocrOverlay = new OcrOverlayManager();
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -124,6 +129,83 @@ bridge.on('text-captured', (ev) => broadcast('bridge:text-captured', ev));
 bridge.on('es3-key-discovered', (ev) => broadcast('bridge:es3-key-discovered', ev));
 bridge.on('log', (line) => broadcast('app:log', { time: new Date().toISOString(), message: line }));
 
+// Forward live Screen OCR events to main window & transparent subtitle overlay
+screenOcr.on('result', (entry) => {
+  ocrOverlay.updateSubtitleContent(entry);
+  broadcast('ocr:result', entry);
+});
+screenOcr.on('status-changed', () => {
+  broadcast('ocr:status', screenOcr.getStatus(ocrOverlay.isOverlayVisible()));
+});
+screenOcr.on('error', (errMsg: string) => {
+  broadcast('app:log', { time: new Date().toISOString(), message: `[Screen OCR] ${errMsg}` });
+});
+
+function showOcrOverlayWithPersistence(): void {
+  const cfg = screenOcr.getConfig();
+  ocrOverlay.showSubtitleOverlay(cfg, (bounds) => {
+    screenOcr.saveConfig({ overlayBounds: bounds });
+  });
+  broadcast('ocr:status', screenOcr.getStatus(true));
+}
+
+async function runOcrRegionSelection(): Promise<any> {
+  const wasAuto = screenOcr.getStatus(ocrOverlay.isOverlayVisible()).autoRunning;
+  if (wasAuto) screenOcr.stopAutoScan();
+  const region = await ocrOverlay.selectScreenRegion();
+  if (!region) {
+    if (wasAuto) screenOcr.startAutoScan();
+    return { canceled: true, config: screenOcr.getConfig(), status: screenOcr.getStatus(ocrOverlay.isOverlayVisible()) };
+  }
+  const nextCfg = screenOcr.saveConfig({ region });
+  showOcrOverlayWithPersistence();
+  ocrOverlay.setSubtitleMessage('Đang nhận diện & dịch vùng vừa chọn...');
+  screenOcr.captureAndTranslateOnce(true).catch(() => {});
+  if (wasAuto) screenOcr.startAutoScan();
+  return { canceled: false, region, config: nextCfg, status: screenOcr.getStatus(ocrOverlay.isOverlayVisible()) };
+}
+
+function registerOcrGlobalShortcuts(): void {
+  try {
+    globalShortcut.register('Alt+Shift+O', () => {
+      if (!ocrOverlay.isOverlayVisible()) showOcrOverlayWithPersistence();
+      screenOcr.captureAndTranslateOnce(true).catch(() => {});
+    });
+    globalShortcut.register('Alt+Shift+A', () => {
+      const st = screenOcr.getStatus(ocrOverlay.isOverlayVisible());
+      if (st.autoRunning) {
+        screenOcr.stopAutoScan();
+      } else {
+        if (!ocrOverlay.isOverlayVisible()) showOcrOverlayWithPersistence();
+        try {
+          screenOcr.startAutoScan();
+        } catch (err: any) {
+          broadcast('app:log', { time: new Date().toISOString(), message: `[Screen OCR] ${err?.message || err}` });
+        }
+      }
+    });
+    globalShortcut.register('Alt+Shift+S', () => {
+      runOcrRegionSelection().catch(() => {});
+    });
+    globalShortcut.register('Alt+Shift+H', () => {
+      if (ocrOverlay.isOverlayVisible()) {
+        ocrOverlay.hideSubtitleOverlay();
+      } else {
+        showOcrOverlayWithPersistence();
+      }
+      broadcast('ocr:status', screenOcr.getStatus(ocrOverlay.isOverlayVisible()));
+    });
+    globalShortcut.register('Alt+Shift+L', () => {
+      const cfg = screenOcr.getConfig();
+      const next = screenOcr.saveConfig({ clickThrough: !cfg.clickThrough });
+      ocrOverlay.applyOverlayStyle(next);
+      broadcast('ocr:status', screenOcr.getStatus(ocrOverlay.isOverlayVisible()));
+    });
+  } catch {
+    // ignore shortcut conflict if another app holds the hotkey
+  }
+}
+
 function registerIpcHandlers(): void {
   // === App Metadata & Safe External Links ===
   ipcMain.handle('app:info', () => ({
@@ -145,7 +227,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle('app:open-external', async (_ev, url: string) => {
     if (typeof url !== 'string') return false;
     const trimmed = url.trim();
-    if (!/^https:\/\//i.test(trimmed) && !/^steam:\/\//i.test(trimmed)) {
+    if (
+      !/^https:\/\//i.test(trimmed) &&
+      !/^steam:\/\//i.test(trimmed) &&
+      trimmed.toLowerCase() !== 'ms-settings:regionlanguage'
+    ) {
       throw new Error('Blocked unsupported external URL scheme.');
     }
     await shell.openExternal(trimmed);
@@ -980,10 +1066,110 @@ function registerIpcHandlers(): void {
   ipcMain.handle('settings:list-models', (_ev, provider: TranslationProviderId, settings: AppSettings) =>
     translationHub.listModels(provider, settings)
   );
+
+  // === Screen OCR + Transparent Click-Through Overlay (Universal, Zero Injection!) ===
+  ipcMain.handle('ocr:get-state', () => ({
+    config: screenOcr.getConfig(),
+    status: screenOcr.getStatus(ocrOverlay.isOverlayVisible()),
+    history: screenOcr.getHistory(),
+  }));
+
+  ipcMain.handle('ocr:list-langs', () => screenOcr.listLanguages());
+
+  ipcMain.handle('ocr:save-config', (_ev, patch: Partial<OcrConfig>) => {
+    const next = screenOcr.saveConfig(patch || {});
+    ocrOverlay.applyOverlayStyle(next);
+    return {
+      config: next,
+      status: screenOcr.getStatus(ocrOverlay.isOverlayVisible()),
+    };
+  });
+
+  ipcMain.handle('ocr:set-active-game', (_ev, gameId: string) => {
+    screenOcr.setActiveGameId(gameId || '');
+    return true;
+  });
+
+  ipcMain.handle('ocr:select-region', () => runOcrRegionSelection());
+
+  ipcMain.handle('ocr:set-preset-region', (_ev, preset: 'bottom_dialogue' | 'center' | 'full_bottom') => {
+    const display = screen.getPrimaryDisplay();
+    const b = display.bounds;
+    const sf = display.scaleFactor || 1;
+    let dipRect: { x: number; y: number; width: number; height: number };
+    if (preset === 'center') {
+      dipRect = {
+        x: Math.round(b.x + b.width * 0.2),
+        y: Math.round(b.y + b.height * 0.35),
+        width: Math.round(b.width * 0.6),
+        height: Math.round(b.height * 0.3),
+      };
+    } else if (preset === 'full_bottom') {
+      dipRect = {
+        x: Math.round(b.x + b.width * 0.06),
+        y: Math.round(b.y + b.height * 0.66),
+        width: Math.round(b.width * 0.88),
+        height: Math.round(b.height * 0.3),
+      };
+    } else {
+      dipRect = {
+        x: Math.round(b.x + b.width * 0.14),
+        y: Math.round(b.y + b.height * 0.72),
+        width: Math.round(b.width * 0.72),
+        height: Math.round(b.height * 0.24),
+      };
+    }
+    const phys = {
+      x: Math.round(dipRect.x * sf),
+      y: Math.round(dipRect.y * sf),
+      width: Math.round(dipRect.width * sf),
+      height: Math.round(dipRect.height * sf),
+    };
+    const next = screenOcr.saveConfig({
+      region: { ...dipRect, scaleFactor: sf, physX: phys.x, physY: phys.y, physWidth: phys.width, physHeight: phys.height },
+    });
+    showOcrOverlayWithPersistence();
+    return { config: next, status: screenOcr.getStatus(ocrOverlay.isOverlayVisible()) };
+  });
+
+  ipcMain.handle('ocr:capture-now', async () => {
+    if (!ocrOverlay.isOverlayVisible()) showOcrOverlayWithPersistence();
+    const entry = await screenOcr.captureAndTranslateOnce(true);
+    return { entry, status: screenOcr.getStatus(ocrOverlay.isOverlayVisible()), history: screenOcr.getHistory() };
+  });
+
+  ipcMain.handle('ocr:toggle-auto', (_ev, enable?: boolean) => {
+    const cur = screenOcr.getStatus(ocrOverlay.isOverlayVisible()).autoRunning;
+    const nextOn = typeof enable === 'boolean' ? enable : !cur;
+    if (nextOn) {
+      if (!ocrOverlay.isOverlayVisible()) showOcrOverlayWithPersistence();
+      screenOcr.startAutoScan();
+    } else {
+      screenOcr.stopAutoScan();
+    }
+    return screenOcr.getStatus(ocrOverlay.isOverlayVisible());
+  });
+
+  ipcMain.handle('ocr:toggle-overlay', (_ev, visible?: boolean) => {
+    const cur = ocrOverlay.isOverlayVisible();
+    const nextVis = typeof visible === 'boolean' ? visible : !cur;
+    if (nextVis) showOcrOverlayWithPersistence();
+    else ocrOverlay.hideSubtitleOverlay();
+    const status = screenOcr.getStatus(ocrOverlay.isOverlayVisible());
+    broadcast('ocr:status', status);
+    return status;
+  });
+
+  ipcMain.handle('ocr:clear-history', () => {
+    screenOcr.clearHistory();
+    ocrOverlay.setSubtitleMessage('');
+    return { history: [], status: screenOcr.getStatus(ocrOverlay.isOverlayVisible()) };
+  });
 }
 
 app.whenReady().then(async () => {
   registerIpcHandlers();
+  registerOcrGlobalShortcuts();
   const settings = store.getSettings();
   try {
     await bridge.start(settings.ipcPort || 39555);
@@ -997,7 +1183,16 @@ app.whenReady().then(async () => {
   });
 });
 
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  screenOcr.dispose();
+  ocrOverlay.dispose();
+});
+
 app.on('window-all-closed', () => {
+  globalShortcut.unregisterAll();
+  screenOcr.dispose();
+  ocrOverlay.dispose();
   bridge.stop();
   if (process.platform !== 'darwin') app.quit();
 });

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Gamepad2,
   Languages,
+  ScanText,
   Sliders,
   Code2,
   HardDrive,
@@ -25,12 +26,13 @@ import {
 import { DICTIONARIES, I18nContext, I18nKey, UI_LANGUAGE_OPTIONS } from './i18n/translations';
 import { LibraryPage } from './pages/LibraryPage';
 import { TranslatorPage } from './pages/TranslatorPage';
+import { ScreenOcrPage } from './pages/ScreenOcrPage';
 import { StatScannerPage } from './pages/StatScannerPage';
 import { MethodPatcherPage } from './pages/MethodPatcherPage';
 import { SaveEditorPage } from './pages/SaveEditorPage';
 import { SettingsPage } from './pages/SettingsPage';
 
-type NavTab = 'library' | 'translator' | 'stats' | 'patcher' | 'saves' | 'settings';
+type NavTab = 'library' | 'translator' | 'ocr' | 'stats' | 'patcher' | 'saves' | 'settings';
 
 function detectDefaultUiLang(): UiLanguage {
   const nav = (navigator.language || 'en').toLowerCase();
@@ -57,10 +59,11 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [uiLang, setUiLang] = useState<UiLanguage>(detectDefaultUiLang);
   const [appInfo, setAppInfo] = useState<AppMetaInfo>({
-    version: '2.1.0',
+    version: '2.2.0',
     author: 'ScarletCrusade',
     repoUrl: 'https://github.com/ScarletCrusade/UniTrans',
   });
+  const [ocrAutoActive, setOcrAutoActive] = useState(false);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusInfo | null>(null);
   const [connectedMap, setConnectedMap] = useState<Record<string, ConnectedGameStatus>>({});
   const [liveFeedVersion, setLiveFeedVersion] = useState(0);
@@ -139,6 +142,9 @@ export default function App() {
           [{ time: new Date(entry.time).toLocaleTimeString(), message: entry.message }, ...prev].slice(0, 120)
         );
       }),
+      window.unitrans.onEvent('ocr:status', (st: any) => {
+        setOcrAutoActive(Boolean(st?.autoRunning));
+      }),
     ];
 
     return () => unsubs.forEach((u) => u());
@@ -153,6 +159,7 @@ export default function App() {
   const navItems: Array<{ id: NavTab; label: string; icon: React.ComponentType<any>; badge?: string }> = [
     { id: 'library', label: t('navLibrary'), icon: Gamepad2, badge: games.length ? String(games.length) : undefined },
     { id: 'translator', label: t('navTranslator'), icon: Languages, badge: liveStatus ? String(liveStatus.cachedCount) : undefined },
+    { id: 'ocr', label: t('navOcr'), icon: ScanText, badge: ocrAutoActive ? 'LIVE' : undefined },
     { id: 'stats', label: t('navStats'), icon: Sliders, badge: liveStatus?.frozenCount ? `🔒${liveStatus.frozenCount}` : undefined },
     { id: 'patcher', label: t('navPatcher'), icon: Code2, badge: liveStatus?.activePatchCount ? `⚡${liveStatus.activePatchCount}` : undefined },
     { id: 'saves', label: t('navSaves'), icon: HardDrive },
@@ -339,6 +346,7 @@ export default function App() {
                 runtimeStatus={runtimeStatus}
                 onGamesChanged={setGames}
                 onRuntimeChanged={setRuntimeStatus}
+                onOpenOcrTab={() => setActiveTab('ocr')}
                 onNotify={notify}
               />
             )}
@@ -349,6 +357,14 @@ export default function App() {
                 targetLang={settings?.targetLang || 'vi'}
                 liveStatus={liveStatus}
                 liveFeedVersion={liveFeedVersion}
+                onNotify={notify}
+              />
+            )}
+
+            {activeTab === 'ocr' && (
+              <ScreenOcrPage
+                selectedGameId={selectedGame?.id || ''}
+                settings={settings}
                 onNotify={notify}
               />
             )}

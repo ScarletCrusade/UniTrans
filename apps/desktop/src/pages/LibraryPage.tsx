@@ -18,6 +18,7 @@ import {
   ExternalLink,
   Eye,
   RotateCcw,
+  ScanText,
 } from 'lucide-react';
 import {
   ConnectedGameStatus,
@@ -38,6 +39,7 @@ interface Props {
   runtimeStatus: RuntimeStatusInfo | null;
   onGamesChanged: (games: UnityGameProfile[]) => void;
   onRuntimeChanged: (status: RuntimeStatusInfo) => void;
+  onOpenOcrTab?: () => void;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -49,6 +51,7 @@ export const LibraryPage: React.FC<Props> = ({
   runtimeStatus,
   onGamesChanged,
   onRuntimeChanged,
+  onOpenOcrTab,
   onNotify,
 }) => {
   const { t } = useI18n();
@@ -578,9 +581,24 @@ export const LibraryPage: React.FC<Props> = ({
                       )}
 
                       {game.hasEncryptedMetadata && (
-                        <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-rose-500/45 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-200">
-                          <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
-                          <span>{t('encryptedMetadataWarning')}</span>
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/45 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                          <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+                            <span>{t('encryptedMetadataWarning')}</span>
+                          </div>
+                          {onOpenOcrTab && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectGame(game.id);
+                                onOpenOcrTab();
+                              }}
+                              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-accent-400/50 bg-accent-500/20 px-2.5 py-1 text-[11px] font-semibold text-accent-200 hover:bg-accent-500/35 transition"
+                            >
+                              <ScanText className="h-3.5 w-3.5" />
+                              {t('ocrUseForGameBtn')}
+                            </button>
+                          )}
                         </div>
                       )}
 

@@ -6,6 +6,7 @@ import {
   Es3KeyRecord,
   GlossaryRule,
   HarmonyPatchRuleRecord,
+  OcrConfig,
   TranslationEntry,
   UnityGameProfile,
 } from '../../shared/types';
@@ -22,6 +23,20 @@ Quy tắc bắt buộc:
 3. Đối với nút bấm UI/Menu ngắn (ví dụ セーブ, ロード, 設定, 戻る), dịch thật ngắn gọn, chuẩn thuật ngữ game (Lưu, Tải, Cài đặt, Quay lại) để không tràn khung giao diện.
 4. Tuân thủ nghiêm ngặt bảng từ điển (Glossary) nếu được cung cấp.
 5. CHỈ trả về JSON hợp lệ đúng định dạng yêu cầu, không thêm giải thích thừa.`;
+
+export function createDefaultOcrConfig(): OcrConfig {
+  return {
+    ocrLang: 'auto',
+    region: null,
+    intervalMs: 850,
+    fontSize: 20,
+    bgOpacity: 0.78,
+    showOriginal: true,
+    clickThrough: false,
+    hideFromCapture: true,
+    overlayBounds: null,
+  };
+}
 
 export function createDefaultSettings(): AppSettings {
   return {
@@ -44,6 +59,7 @@ export function createDefaultSettings(): AppSettings {
       lmstudio: { apiKey: 'lm-studio', baseUrl: 'http://127.0.0.1:1234/v1', model: 'local-model', temperature: 0.3 },
       sakura: { apiKey: 'sakura', baseUrl: 'http://127.0.0.1:8080/v1', model: 'sakura-14b-qwen2.5-v1.0', temperature: 0.2 },
     },
+    ocr: createDefaultOcrConfig(),
   };
 }
 
@@ -81,6 +97,10 @@ export class ProfileStore {
         providers: {
           ...defaults.providers,
           ...(raw.providers || {}),
+        },
+        ocr: {
+          ...createDefaultOcrConfig(),
+          ...(raw.ocr || {}),
         },
       };
       // Auto-migrate retired Gemini models so existing users don't hit 404
