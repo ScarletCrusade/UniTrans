@@ -194,8 +194,23 @@ export class OcrOverlayManager {
   public updateSubtitleContent(entry: OcrHistoryEntry): void {
     this.latestOriginal = entry.original;
     this.latestTranslated = entry.translated;
-    this.latestMeta = `${entry.ocrLang} → ${entry.targetLang.toUpperCase()} (${entry.ocrMs + entry.translateMs}ms)`;
+    this.latestMeta = `${entry.ocrLang} → ${entry.targetLang.toUpperCase()} (OCR ${entry.ocrMs}ms + ${entry.translateMs}ms)`;
     this.pushContentToWindow();
+  }
+
+  public setTranslatingPreview(original: string, ocrLang: string, ocrMs: number): void {
+    this.latestOriginal = original;
+    this.latestMeta = `${ocrLang} • OCR ${ocrMs}ms • ...`;
+    if (!this.subtitleWin || this.subtitleWin.isDestroyed()) return;
+    const origJson = JSON.stringify(this.latestOriginal);
+    const metaJson = JSON.stringify(this.latestMeta);
+    const js = `(() => {
+      const o = document.getElementById('orig');
+      const m = document.getElementById('meta');
+      if (o) o.textContent = ${origJson};
+      if (m) m.textContent = ${metaJson};
+    })();`;
+    this.subtitleWin.webContents.executeJavaScript(js).catch(() => {});
   }
 
   public setSubtitleMessage(message: string): void {

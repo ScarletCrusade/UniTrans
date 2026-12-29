@@ -28,7 +28,7 @@ export function createDefaultOcrConfig(): OcrConfig {
   return {
     ocrLang: 'auto',
     region: null,
-    intervalMs: 850,
+    intervalMs: 250,
     fontSize: 20,
     bgOpacity: 0.78,
     showOriginal: true,
@@ -107,6 +107,11 @@ export class ProfileStore {
       const retiredGemini = ['gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-pro'];
       if (retiredGemini.includes((merged.providers.gemini?.model || '').trim())) {
         merged.providers.gemini = { ...merged.providers.gemini, model: 'gemini-3.8-flash' };
+        this.saveSettings(merged);
+      }
+      // Auto-upgrade legacy v2.2.0 default 850ms OCR interval to fast 250ms zero-PNG polling
+      if (merged.ocr && merged.ocr.intervalMs === 850) {
+        merged.ocr.intervalMs = 250;
         this.saveSettings(merged);
       }
       return merged;

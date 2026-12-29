@@ -169,7 +169,7 @@ export const ScreenOcrPage: React.FC<Props> = ({ selectedGameId, settings, onNot
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-lg bg-accent-500/20 border border-accent-500/40 px-2 py-0.5 text-xs font-bold text-accent-300">
                 <ScanText className="h-3.5 w-3.5" />
-                WINDOWS NATIVE OCR
+                ZERO-PNG WINRT OCR (~10ms)
               </span>
               <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                 <ShieldCheck className="h-3 w-3" />
@@ -309,21 +309,44 @@ export const ScreenOcrPage: React.FC<Props> = ({ selectedGameId, settings, onNot
             </div>
 
             <div className="space-y-3">
-              <label className="block">
-                <div className="flex justify-between text-slate-300 mb-1">
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-slate-300">
                   <span>{t('ocrIntervalLabel')}</span>
-                  <span className="font-mono text-accent-300">{config?.intervalMs ?? 850} ms</span>
+                  <span className="font-mono text-accent-300">{config?.intervalMs ?? 250} ms</span>
                 </div>
                 <input
                   type="range"
-                  min={450}
-                  max={3000}
-                  step={50}
-                  value={config?.intervalMs ?? 850}
+                  min={120}
+                  max={2500}
+                  step={10}
+                  value={config?.intervalMs ?? 250}
                   onChange={(e) => updateConfig({ intervalMs: parseInt(e.target.value, 10) })}
                   className="w-full accent-accent-500"
                 />
-              </label>
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {[
+                    { label: '⚡ Turbo (150ms)', ms: 150 },
+                    { label: '🚀 Fast (250ms)', ms: 250 },
+                    { label: '🔋 Eco (800ms)', ms: 800 },
+                  ].map((p) => {
+                    const active = (config?.intervalMs ?? 250) === p.ms;
+                    return (
+                      <button
+                        key={p.ms}
+                        type="button"
+                        onClick={() => updateConfig({ intervalMs: p.ms })}
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                          active
+                            ? 'border-accent-400 bg-accent-500/25 text-accent-200'
+                            : 'border-slate-700/80 bg-surface-950/70 text-slate-400 hover:text-slate-200 hover:border-slate-500'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <label className="block">

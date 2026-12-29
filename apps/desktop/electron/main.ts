@@ -130,6 +130,9 @@ bridge.on('es3-key-discovered', (ev) => broadcast('bridge:es3-key-discovered', e
 bridge.on('log', (line) => broadcast('app:log', { time: new Date().toISOString(), message: line }));
 
 // Forward live Screen OCR events to main window & transparent subtitle overlay
+screenOcr.on('ocr-detected', (ev: { original: string; ocrLang: string; ocrMs: number }) => {
+  ocrOverlay.setTranslatingPreview(ev.original, ev.ocrLang, ev.ocrMs);
+});
 screenOcr.on('result', (entry) => {
   ocrOverlay.updateSubtitleContent(entry);
   broadcast('ocr:result', entry);
